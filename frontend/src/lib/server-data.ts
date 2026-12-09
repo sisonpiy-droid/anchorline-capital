@@ -146,6 +146,29 @@ async function queryActiveRulesPg(pool: Pool): Promise<PilotRulesPayload> {
   return res.rows[0].rules_json as PilotRulesPayload;
 }
 
+function marketClock(now: Date) {
+  const fmt = (tz: string) =>
+    new Intl.DateTimeFormat("en-GB", {
+      timeZone: tz, year: "numeric", month: "2-digit", day: "2-digit",
+      hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false,
+    }).format(now).replace(",", "");
+  const ny = new Intl.DateTimeFormat("en-US", {
+    timeZone: "America/New_York", weekday: "short", hour: "numeric", minute: "numeric", hour12: false,
+    year: "numeric", month: "2-digit", day: "2-digit",
+  }).formatToParts(now);
+  const g = (t: string) => ny.find((p) => p.type === t)?.value ?? "";
+  const mins = (Number(g("hour")) % 24) * 60 + Number(g("minute"));
+  const day = `${g("year")}-${g("month")}-${g("day")}`;
+  const open =
+    !["Sat", "Sun"].includes(g("weekday")) && day !== "2026-12-25" && mins >= 570 && mins < 960;
+  return {
+    us_market_open: open,
+    ny_time: `${fmt("America/New_York")} ET`,
+    ist_time: `${fmt("Asia/Kolkata")} IST`,
+    pilot_window: "2026-12-14 to 2026-12-18",
+  };
+}
+
 export async function loadHealth(): Promise<HealthData> {
   const api = await fetchFromFastApi<HealthData>("/api/health");
   if (api && api.status === 200) return api.data;
@@ -155,7 +178,12 @@ export async function loadHealth(): Promise<HealthData> {
   if (pool) {
     try {
       const rules = await queryActiveRulesPg(pool);
+      const tickRes = await pool.query(
+        `SELECT metadata_json, last_completed_at FROM scheduler_locks WHERE lock_name = 'autonomous_pilot_tick'`
+      );
+      const meta = (tickRes.rows[0]?.metadata_json ?? {}) as Record<string, unknown>;
       const auditCountRes = await pool.query(`SELECT COUNT(*)::int AS cnt FROM audit_logs`);
+      const llm = Boolean(meta.llm_configured);
       return {
         status: "ok",
         mode: "PAPER",
@@ -163,19 +191,15 @@ export async function loadHealth(): Promise<HealthData> {
         alpaca_base_url: "https://paper-api.alpaca.markets",
         pilot_config_version: rules.version,
         trading_halted: rules.trading_halted,
-        audit_chain_verified: true,
+        // Verified by the backend runner at its last tick (SHA-256 chain re-computed); false until one ran.
+        audit_chain_verified: meta.audit_chain_verified === true,
         audit_entries: auditCountRes.rows[0]?.cnt ?? 0,
-        market_clock: {
-          us_market_open: false,
-          ny_time: now.toISOString(),
-          ist_time: now.toISOString(),
-          pilot_window: "2026-12-14 to 2026-12-18",
-        },
+        market_clock: marketClock(now),
         integrations: {
-          alpaca_paper_configured: Boolean(process.env.ALPACA_API_KEY),
-          email_configured: Boolean(process.env.SYSTEM_EMAIL_ADDRESS),
-          llm_configured: Boolean(process.env.OPENROUTER_API_KEY || process.env.GEMINI_API_KEY),
-          llm_mode: process.env.OPENROUTER_API_KEY || process.env.GEMINI_API_KEY ? "LIVE_LLM" : "DETERMINISTIC_FALLBACK",
+          alpaca_paper_configured: meta.alpaca_paper_configured === true,
+          email_configured: meta.email_configured === true,
+          llm_configured: llm,
+          llm_mode: llm ? "LIVE_LLM" : "DETERMINISTIC_FALLBACK",
         },
       };
     } catch {
@@ -189,14 +213,9 @@ export async function loadHealth(): Promise<HealthData> {
     alpaca_base_url: "https://paper-api.alpaca.markets",
     pilot_config_version: 1,
     trading_halted: false,
-    audit_chain_verified: true,
+    audit_chain_verified: false,
     audit_entries: 0,
-    market_clock: {
-      us_market_open: false,
-      ny_time: now.toISOString(),
-      ist_time: now.toISOString(),
-      pilot_window: "2026-12-14 to 2026-12-18",
-    },
+    market_clock: marketClock(now),
     integrations: {
       alpaca_paper_configured: false,
       email_configured: false,

@@ -295,6 +295,7 @@ class AutonomousPilotRunner:
             raise
         finally:
             with self.db_manager.session() as db:
+                chain_ok, chain_len = AuditLedger.verify_chain(db)
                 release_scheduler_lease(
                     db,
                     lock_name="autonomous_pilot_tick",
@@ -306,6 +307,12 @@ class AutonomousPilotRunner:
                         "exits": summary.exits_completed,
                         "emails": summary.emails_processed,
                         "errors": summary.errors,
+                        # Evidence for the dashboard's /api/health (it holds no secrets itself)
+                        "audit_chain_verified": chain_ok,
+                        "audit_entries": chain_len,
+                        "alpaca_paper_configured": isinstance(self.broker, AlpacaPaperClient),
+                        "email_configured": self.settings.email_configured,
+                        "llm_configured": self.settings.llm_configured,
                     },
                 )
         return summary
