@@ -1,0 +1,61 @@
+name: Autonomous Loop (self-chaining backup to the cron tick)
+
+# GitHub's cron can start late or skip runs. This job runs the same lease-locked tick
+# every ~4 minutes for ~5h40m, then re-dispatches itself. A watchdog cron restarts the
+# chain if it ever breaks. Overlap with autonomous-tick.yml is safe (DB lease).
+on:
+  schedule:
+    - cron: "11,41 * * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: anchorline-loop
+  cancel-in-progress: false
+
+permissions:
+  actions: write
+  contents: read
+
+jobs:
+  loop:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    defaults:
+      run:
+        working-directory: backend
+    env:
+      ANCHORLINE_MODE: PAPER
+      ANCHORLINE_ENV: production
+      ALPACA_BASE_URL: https://paper-api.alpaca.markets
+      ALPACA_DATA_URL: https://data.alpaca.markets
+      ALPACA_API_KEY: ${{ secrets.ALPACA_API_KEY }}
+      ALPACA_SECRET_KEY: ${{ secrets.ALPACA_SECRET_KEY }}
+      DATABASE_URL: ${{ secrets.DATABASE_URL }}
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+      SYSTEM_EMAIL_ADDRESS: ${{ secrets.SYSTEM_EMAIL_ADDRESS }}
+      SYSTEM_EMAIL_APP_PASSWORD: ${{ secrets.SYSTEM_EMAIL_APP_PASSWORD }}
+      KARTHIK_EMAIL_ADDRESS: ${{ vars.KARTHIK_EMAIL_ADDRESS || 'squad_1@pg27.mesaschool.co' }}
+      PILOT_START_DATE: "2026-12-14"
+      PILOT_END_DATE: "2026-12-18"
+      SEC_USER_AGENT: "AnchorlineCapitalPilot/1.0 (anchorline-pilot@mesaschool.co)"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: backend
+      - uses: astral-sh/setup-uv@v4
+      - name: Install Anchorline engine
+        run: |
+          uv venv --python 3.12 .venv
+          uv pip install --python .venv/bin/python -e .
+      - name: Tick every ~4 minutes
+        run: |
+          end=$(( $(date +%s) + 20000 ))
+          while [ "$(date +%s)" -lt "$end" ]; do
+            timeout 540 .venv/bin/python -m anchorline.cli tick || echo "tick failed; continuing"
+            sleep 240
+          done
+      - name: Chain the next loop
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run autonomous-loop.yml --repo "$GITHUB_REPOSITORY"
