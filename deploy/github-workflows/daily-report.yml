@@ -1,0 +1,58 @@
+name: Pre-Market Daily Email Report (Safety Net)
+
+on:
+  schedule:
+    # 13:35 UTC = 08:35 EST = 19:05 IST (Mon-Fri, ~55 mins before US market open)
+    - cron: "35 13 * * 1-5"
+  workflow_dispatch:
+    inputs:
+      force:
+        description: "Force resend even if already sent today"
+        required: false
+        default: "false"
+
+concurrency:
+  group: anchorline-daily-report
+  cancel-in-progress: false
+
+jobs:
+  daily-report:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    defaults:
+      run:
+        working-directory: backend
+    env:
+      ANCHORLINE_MODE: PAPER
+      ANCHORLINE_ENV: production
+      ALPACA_BASE_URL: https://paper-api.alpaca.markets
+      DATABASE_URL: ${{ secrets.DATABASE_URL }}
+      SYSTEM_EMAIL_ADDRESS: ${{ secrets.SYSTEM_EMAIL_ADDRESS }}
+      SYSTEM_EMAIL_APP_PASSWORD: ${{ secrets.SYSTEM_EMAIL_APP_PASSWORD }}
+      KARTHIK_EMAIL_ADDRESS: ${{ vars.KARTHIK_EMAIL_ADDRESS || 'squad_1@pg27.mesaschool.co' }}
+    steps:
+      - name: Check secrets
+        id: check
+        run: |
+          if [ -z "$DATABASE_URL" ] || [ -z "$SYSTEM_EMAIL_ADDRESS" ]; then
+            echo "ready=false" >> $GITHUB_OUTPUT
+          else
+            echo "ready=true" >> $GITHUB_OUTPUT
+          fi
+
+      - uses: actions/checkout@v4
+        if: steps.check.outputs.ready == 'true'
+
+      - uses: astral-sh/setup-uv@v4
+        if: steps.check.outputs.ready == 'true'
+
+      - name: Install & send idempotent pre-market report
+        if: steps.check.outputs.ready == 'true'
+        run: |
+          uv venv --python 3.12 .venv
+          uv pip install --python .venv/bin/python -e .
+          if [ "${{ github.event.inputs.force }}" = "true" ]; then
+            .venv/bin/python -m anchorline.cli send-daily-report --force
+          else
+            .venv/bin/python -m anchorline.cli send-daily-report
+          fi

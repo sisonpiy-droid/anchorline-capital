@@ -1,0 +1,54 @@
+@import "tailwindcss";
+
+:root {
+  --canvas: #f6f5f0;
+  --surface: #ffffff;
+  --surface-subtle: #faf9f6;
+  --ink: #111315;
+  --ink-secondary: #4b5563;
+  --ink-muted: #737b89;
+  --hairline: #e4e1d8;
+  --hairline-strong: #cfc9bc;
+  --emerald: #0b6b53;
+  --emerald-bg: #ecf7f3;
+  --crimson: #b42318;
+  --crimson-bg: #fef2f2;
+  --brass: #9a6b25;
+  --brass-bg: #fdf8eb;
+  --navy: #16243b;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  background-color: var(--canvas);
+  color: var(--ink);
+  font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+.font-display {
+  font-family: "Newsreader", Georgia, "Times New Roman", serif;
+}
+
+.font-mono-num {
+  font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+.card-institutional {
+  background: var(--surface);
+  border: 1px solid var(--hairline);
+  border-radius: 10px;
+}
+
+.card-subtle {
+  background: var(--surface-subtle);
+  border: 1px solid var(--hairline);
+  border-radius: 8px;
+}

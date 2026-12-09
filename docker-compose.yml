@@ -1,0 +1,18 @@
+services:
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    ports:
+      - "8000:8000"
+    env_file:
+      - .env
+    environment:
+      ANCHORLINE_MODE: PAPER
+      ALPACA_BASE_URL: https://paper-api.alpaca.markets
+    volumes:
+      - anchorline_data:/app/data
+    restart: unless-stopped
+
+volumes:
+  anchorline_data:

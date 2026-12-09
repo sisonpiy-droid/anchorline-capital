@@ -1,0 +1,81 @@
+name: Autonomous Trading & Email Monitoring Tick
+
+on:
+  schedule:
+    # Off-minute 15-min cadence to minimize GitHub Actions cron jitter.
+    # Polls Karthik's inbox 24/7, sends pre-market report in 08:45-09:28 ET window,
+    # and runs live paper trading + 3-day exit enforcement during US market hours (09:30-16:00 ET).
+    - cron: "7,22,37,52 * * * *"
+  workflow_dispatch:
+    inputs:
+      force_market:
+        description: "Force market-hours cycle even outside regular NYSE hours"
+        required: false
+        default: "false"
+      force_report:
+        description: "Force sending daily pre-market report"
+        required: false
+        default: "false"
+
+concurrency:
+  group: anchorline-autonomous-tick
+  cancel-in-progress: false
+
+jobs:
+  run-tick:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: backend
+    env:
+      ANCHORLINE_MODE: PAPER
+      ANCHORLINE_ENV: production
+      ALPACA_BASE_URL: https://paper-api.alpaca.markets
+      ALPACA_DATA_URL: https://data.alpaca.markets
+      ALPACA_API_KEY: ${{ secrets.ALPACA_API_KEY }}
+      ALPACA_SECRET_KEY: ${{ secrets.ALPACA_SECRET_KEY }}
+      DATABASE_URL: ${{ secrets.DATABASE_URL }}
+      OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+      OPENROUTER_MODEL: ${{ vars.OPENROUTER_MODEL || 'google/gemini-2.5-flash' }}
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+      SYSTEM_EMAIL_ADDRESS: ${{ secrets.SYSTEM_EMAIL_ADDRESS }}
+      SYSTEM_EMAIL_APP_PASSWORD: ${{ secrets.SYSTEM_EMAIL_APP_PASSWORD }}
+      KARTHIK_EMAIL_ADDRESS: ${{ vars.KARTHIK_EMAIL_ADDRESS || 'squad_1@pg27.mesaschool.co' }}
+      PILOT_START_DATE: "2026-12-14"
+      PILOT_END_DATE: "2026-12-18"
+      SEC_USER_AGENT: "AnchorlineCapitalPilot/1.0 (anchorline-pilot@mesaschool.co)"
+    steps:
+      - name: Skip gracefully when DATABASE_URL secret is not yet provisioned
+        id: check_secrets
+        run: |
+          if [ -z "$DATABASE_URL" ]; then
+            echo "ready=false" >> $GITHUB_OUTPUT
+            echo "DATABASE_URL secret not configured yet; skipping autonomous tick."
+          else
+            echo "ready=true" >> $GITHUB_OUTPUT
+          fi
+
+      - uses: actions/checkout@v4
+        if: steps.check_secrets.outputs.ready == 'true'
+
+      - uses: astral-sh/setup-uv@v4
+        if: steps.check_secrets.outputs.ready == 'true'
+
+      - name: Install Anchorline engine
+        if: steps.check_secrets.outputs.ready == 'true'
+        run: |
+          uv venv --python 3.12 .venv
+          uv pip install --python .venv/bin/python -e .
+
+      - name: Execute lease-locked autonomous tick
+        if: steps.check_secrets.outputs.ready == 'true'
+        run: |
+          ARGS=""
+          if [ "${{ github.event.inputs.force_market }}" = "true" ]; then
+            ARGS="$ARGS --force-market"
+          fi
+          if [ "${{ github.event.inputs.force_report }}" = "true" ]; then
+            ARGS="$ARGS --force-report"
+          fi
+          .venv/bin/python -m anchorline.cli tick $ARGS
