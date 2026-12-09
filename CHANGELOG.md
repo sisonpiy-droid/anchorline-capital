@@ -1,5 +1,16 @@
 # CHANGELOG.md — Anchorline Capital Milestone Log
 
+## [0.6.0-rc] — Milestone 6: Live activation hardening (2026-12-09)
+
+### Fixed (found by running against live news / live LLM / repeated emails)
+- Duplicate `agent_runs.trace_id` when two events in one cycle shared a ticker crashed the tick.
+- `gemini-2.5-flash` is retired for new keys (HTTP 404), so every agent silently ran deterministic. Default is now `gemini-3.5-flash` with fallback to `gemini-3.5-flash-lite` / `gemini-flash-latest`.
+- A second condition-change email while a future-dated config existed collided on `pilot_configs.version`; changes now stack on the newest version.
+- Scheduler and daily report now do nothing but inbox polling outside Dec 14-18.
+- Workflow secret-check step ran in a nonexistent `backend/` dir before checkout.
+- `/api/health` no longer hardcodes `audit_chain_verified: true`; the runner verifies the SHA-256 chain each tick and the dashboard reports that.
+- Candidates are ranked by catalyst type before evaluation (12 per tick).
+
 ## [0.5.0] — Milestone 5: Institutional 3-Audience Next.js 15 Dashboard & Production Deploy (2026-12-08)
 
 ### Completed & Verified
