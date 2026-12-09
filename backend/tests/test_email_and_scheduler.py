@@ -270,3 +270,18 @@ async def test_future_dated_change_then_immediate_change_do_not_collide(
         assert rep.condition_changes_applied == 2
         versions = [r.version for r in db.execute(select(PilotConfigRow)).scalars()]
         assert len(versions) == len(set(versions))
+
+
+def test_html_only_email_body_is_converted_to_text() -> None:
+    import email
+
+    from anchorline.email_automation.transport import _extract_plain_text
+
+    raw = (
+        "From: Karthik <squad_1@pg27.mesaschool.co>\nSubject: x\nMIME-Version: 1.0\n"
+        'Content-Type: multipart/alternative; boundary="b"\n\n'
+        '--b\nContent-Type: text/html; charset="utf-8"\n\n'
+        "<div>Please block <b>Energy</b> stocks.<br>Thanks&nbsp;Karthik</div>\n--b--\n"
+    )
+    text = _extract_plain_text(email.message_from_string(raw))
+    assert "block Energy stocks." in text and "<" not in text

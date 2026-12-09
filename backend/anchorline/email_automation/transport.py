@@ -6,11 +6,13 @@ import email
 import email.header
 import email.utils
 import imaplib
+import re
 import smtplib
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
+from html import unescape
 from typing import Protocol
 from uuid import uuid4
 
@@ -55,6 +57,13 @@ def _decode_header_value(raw: str | None) -> str:
     return "".join(decoded).strip()
 
 
+def _html_to_text(html: str) -> str:
+    html = re.sub(r"(?is)<(script|style).*?</\1>", " ", html)
+    html = re.sub(r"(?i)<br\s*/?>|</p>|</div>|</li>|</tr>", "\n", html)
+    text = unescape(re.sub(r"<[^>]+>", " ", html))
+    return "\n".join(" ".join(line.split()) for line in text.splitlines()).strip()
+
+
 def _extract_plain_text(msg: email.message.Message) -> str:
     if msg.is_multipart():
         plain_parts: list[str] = []
@@ -68,10 +77,19 @@ def _extract_plain_text(msg: email.message.Message) -> str:
                     plain_parts.append(payload.decode(charset, errors="replace"))
         if plain_parts:
             return "\n".join(plain_parts).strip()
+        # HTML-only multipart (common for composed Gmail/Outlook mail): convert the HTML part
+        for part in msg.walk():
+            if part.get_content_type() == "text/html":
+                html_bytes = part.get_payload(decode=True)
+                if isinstance(html_bytes, bytes):
+                    charset = part.get_content_charset() or "utf-8"
+                    return _html_to_text(html_bytes.decode(charset, errors="replace"))
+        return ""
     payload = msg.get_payload(decode=True)
     if isinstance(payload, bytes):
         charset = msg.get_content_charset() or "utf-8"
-        return payload.decode(charset, errors="replace").strip()
+        text = payload.decode(charset, errors="replace").strip()
+        return _html_to_text(text) if msg.get_content_type() == "text/html" else text
     return str(msg.get_payload() or "").strip()
 
 
@@ -110,6 +128,12 @@ class GmailSmtpImapTransport:
             if status != "OK" or not data or not data[0]:
                 return []
             ids = data[0].split()[-limit:]
+            # Also pull the controller's latest mail explicitly so a busy inbox can't bury it.
+            f_st, f_data = imap.search(
+                None, "FROM", f'"{self.settings.karthik_email_address.strip()}"'
+            )
+            if f_st == "OK" and f_data and f_data[0]:
+                ids = sorted(set(ids) | set(f_data[0].split()[-limit:]), key=int)
             for msg_num in reversed(ids):
                 f_status, msg_data = imap.fetch(msg_num, "(RFC822)")
                 if f_status != "OK" or not msg_data or not isinstance(msg_data[0], tuple):
