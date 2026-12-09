@@ -44,7 +44,7 @@ class Settings(BaseSettings):
     openrouter_api_key: str = Field(default="")
     openrouter_model: str = Field(default="google/gemini-2.5-flash")
     gemini_api_key: str = Field(default="")
-    gemini_model: str = Field(default="gemini-2.5-flash")
+    gemini_model: str = Field(default="gemini-3.5-flash")
 
     # Email Automation
     smtp_host: str = Field(default="smtp.gmail.com")

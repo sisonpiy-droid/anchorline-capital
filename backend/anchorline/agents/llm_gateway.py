@@ -86,14 +86,20 @@ class LLMGateway:
                 return res
 
         if self.settings.gemini_api_key.strip():
-            res = await self._call_gemini_direct(
-                system_prompt=system_prompt,
-                user_prompt=user_prompt,
-                temperature=temperature,
-                max_tokens=max_tokens,
-            )
-            if res.ok:
-                return res
+            # Google retires Gemini models without notice (2.5-flash already 404s), so fall through
+            # a short list instead of silently degrading every agent to the deterministic engine.
+            for model in dict.fromkeys(
+                [self.settings.gemini_model, "gemini-3.5-flash-lite", "gemini-flash-latest"]
+            ):
+                res = await self._call_gemini_direct(
+                    system_prompt=system_prompt,
+                    user_prompt=user_prompt,
+                    temperature=temperature,
+                    max_tokens=max_tokens,
+                    model=model,
+                )
+                if res.ok:
+                    return res
 
         return LLMResult(
             ok=False,
@@ -204,9 +210,10 @@ class LLMGateway:
         user_prompt: str,
         temperature: float,
         max_tokens: int,
+        model: str | None = None,
     ) -> LLMResult:
         t0 = time.perf_counter()
-        model = self.settings.gemini_model
+        model = model or self.settings.gemini_model
         api_key = self.settings.gemini_api_key.strip()
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
         headers = {

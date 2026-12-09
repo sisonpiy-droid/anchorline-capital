@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session
 from anchorline.agents.llm_gateway import LLMGateway, LLMResult
 from anchorline.agents.market_intel import MarketIntelligenceAgent
 from anchorline.agents.research_and_decision import (
+    CATEGORY_SIGNIFICANCE_BASE,
     BearCaseAgent,
     BullCaseAgent,
     FundamentalImpactAgent,
@@ -172,7 +173,7 @@ class InvestmentPipelineOrchestrator:
         injected_items: list[DiscoveredNewsItem] | None = None,
         injected_snapshots: dict[str, MarketSnapshot] | None = None,
         verify_http_live: bool = True,
-        max_candidates_to_evaluate: int = 8,
+        max_candidates_to_evaluate: int = 12,
         now_utc: datetime | None = None,
     ) -> PipelineCycleResult:
         """Run Agents 1 -> 9 end-to-end and persist full decision provenance to DB."""
@@ -288,13 +289,17 @@ class InvestmentPipelineOrchestrator:
         result.verified_count = len(verified_events)
 
         # Rank verified events by (source_credibility * novelty) and evaluate top N
+        # Weight by catalyst type so earnings/M&A/guidance outrank generic market recaps.
         verified_events.sort(
-            key=lambda pair: float(pair[0].source_credibility) * float(pair[0].novelty_score),
+            key=lambda pair: float(pair[0].source_credibility)
+            * float(pair[0].novelty_score)
+            * CATEGORY_SIGNIFICANCE_BASE.get(pair[0].event_category, 55.0),
             reverse=True,
         )
 
-        for ver_event, _src_row in verified_events[:max_candidates_to_evaluate]:
-            run_trace = f"{trace_id}_{ver_event.primary_ticker.lower()}"
+        for idx, (ver_event, _src_row) in enumerate(verified_events[:max_candidates_to_evaluate]):
+            # idx keeps traces unique when several events in one cycle share a ticker
+            run_trace = f"{trace_id}_{idx}_{ver_event.primary_ticker.lower()}"
             run_row = AgentRunRow(
                 trace_id=run_trace,
                 cycle_type="OPPORTUNITY_EVAL",
