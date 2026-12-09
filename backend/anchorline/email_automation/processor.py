@@ -373,7 +373,12 @@ class EmailConditionProcessor:
 
             # 3. Validate against HARD_SAFETY_BOUNDS & IMMUTABLE_SAFETY_FLAGS
             active_row = self._active_config_row(db)
-            current_rules = PilotRules.model_validate(active_row.rules_json)
+            # Build on the newest config (incl. scheduled ones) so versions never collide
+            # and back-to-back emails stack instead of overwriting each other.
+            latest_row = db.execute(
+                select(PilotConfigRow).order_by(desc(PilotConfigRow.version)).limit(1)
+            ).scalar_one()
+            current_rules = PilotRules.model_validate(latest_row.rules_json)
             patch_res = apply_rule_changes(
                 current_rules,
                 proposed_changes,

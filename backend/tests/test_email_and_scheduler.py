@@ -238,3 +238,35 @@ async def test_tick_outside_pilot_window_sends_no_report_and_does_not_trade(
     assert summary.daily_report_sent is False
     assert summary.market_open is False
     assert transport.sent == []
+
+
+@pytest.mark.asyncio
+async def test_future_dated_change_then_immediate_change_do_not_collide(
+    db_manager: DatabaseManager,
+    test_settings: Settings,
+) -> None:
+    now = datetime(2026, 12, 14, 12, 0, tzinfo=UTC)
+    mails = [
+        ("<s1@x>", "Please stop buying energy stocks from tomorrow onwards."),
+        ("<s2@x>", "Cap single stock exposure to 6% effective immediately."),
+    ]
+    transport = InMemoryEmailTransport(
+        inbox=[
+            IncomingEmail(
+                message_id=mid,
+                sender_raw="Karthik <squad_1@pg27.mesaschool.co>",
+                sender_email="squad_1@pg27.mesaschool.co",
+                recipient="bot@anchorline.local",
+                subject="Update",
+                body_text=body,
+                received_at=now - timedelta(minutes=5 - i),
+            )
+            for i, (mid, body) in enumerate(mails)
+        ]
+    )
+    proc = EmailConditionProcessor(test_settings, transport)
+    with db_manager.session() as db:
+        rep = await proc.poll_and_process(db, now_utc=now)
+        assert rep.condition_changes_applied == 2
+        versions = [r.version for r in db.execute(select(PilotConfigRow)).scalars()]
+        assert len(versions) == len(set(versions))
