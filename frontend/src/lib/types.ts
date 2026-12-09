@@ -291,6 +291,8 @@ export interface HealthData {
   trading_halted: boolean;
   audit_chain_verified: boolean;
   audit_entries: number;
+  last_tick_at?: string | null;
+  last_tick_status?: string | null;
   market_clock: {
     us_market_open: boolean;
     ny_time: string;

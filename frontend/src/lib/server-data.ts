@@ -179,7 +179,7 @@ export async function loadHealth(): Promise<HealthData> {
     try {
       const rules = await queryActiveRulesPg(pool);
       const tickRes = await pool.query(
-        `SELECT metadata_json, last_completed_at FROM scheduler_locks WHERE lock_name = 'autonomous_pilot_tick'`
+        `SELECT metadata_json, last_completed_at, last_status FROM scheduler_locks WHERE lock_name = 'autonomous_pilot_tick'`
       );
       const meta = (tickRes.rows[0]?.metadata_json ?? {}) as Record<string, unknown>;
       const auditCountRes = await pool.query(`SELECT COUNT(*)::int AS cnt FROM audit_logs`);
@@ -194,6 +194,10 @@ export async function loadHealth(): Promise<HealthData> {
         // Verified by the backend runner at its last tick (SHA-256 chain re-computed); false until one ran.
         audit_chain_verified: meta.audit_chain_verified === true,
         audit_entries: auditCountRes.rows[0]?.cnt ?? 0,
+        last_tick_at: tickRes.rows[0]?.last_completed_at
+          ? new Date(tickRes.rows[0].last_completed_at).toISOString()
+          : null,
+        last_tick_status: (tickRes.rows[0]?.last_status as string | undefined) ?? null,
         market_clock: marketClock(now),
         integrations: {
           alpaca_paper_configured: meta.alpaca_paper_configured === true,

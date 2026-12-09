@@ -40,6 +40,62 @@ function formatDualClocks(now: Date): { et: string; ist: string } {
   return { et, ist };
 }
 
+function pilotPhase(now: Date): string {
+  const day = new Intl.DateTimeFormat("en-CA", { timeZone: "America/New_York" }).format(now);
+  const days = ["2026-12-14", "2026-12-15", "2026-12-16", "2026-12-17", "2026-12-18"];
+  if (day < days[0]) {
+    const n = Math.ceil((Date.parse(days[0]) - Date.parse(day)) / 86_400_000);
+    return `Pilot starts in ${n} day${n === 1 ? "" : "s"} (Dec 14)`;
+  }
+  if (day > days[4]) return "Pilot complete (Dec 14–18)";
+  const i = days.indexOf(day);
+  return i >= 0 ? `Pilot day ${i + 1} of 5` : "Pilot in progress";
+}
+
+function ago(iso: string | null | undefined, now: Date): string {
+  if (!iso) return "no run yet";
+  const m = Math.max(0, Math.round((now.getTime() - Date.parse(iso)) / 60_000));
+  if (m < 1) return "just now";
+  if (m < 60) return `${m} min ago`;
+  const h = Math.round(m / 60);
+  return h < 48 ? `${h} h ago` : `${Math.round(h / 24)} d ago`;
+}
+
+function StatusStrip({ health }: { health: HealthData | null }) {
+  const [now, setNow] = useState<Date | null>(null);
+  useEffect(() => {
+    setNow(new Date());
+    const id = setInterval(() => setNow(new Date()), 60_000);
+    return () => clearInterval(id);
+  }, []);
+  if (!health || !now) return null;
+  const i = health.integrations;
+  const items: Array<[string, boolean]> = [
+    ["Alpaca paper account", i.alpaca_paper_configured],
+    ["Email reports & inbox", i.email_configured],
+    [i.llm_mode === "LIVE_LLM" ? "Live LLM agents" : "LLM agents (fallback)", i.llm_configured],
+    ["Audit chain verified", health.audit_chain_verified],
+  ];
+  return (
+    <div className="mb-6 flex flex-wrap items-center gap-x-5 gap-y-2 rounded-xl border border-[#e4e1d8] bg-white px-4 py-2.5 text-xs text-[#4a5160]">
+      <span className="font-semibold text-[#16243b]">{pilotPhase(now)}</span>
+      <span>US market {health.market_clock.us_market_open ? "open" : "closed"}</span>
+      <span>
+        Autonomous check:{" "}
+        <span className="font-medium text-[#16243b]">{ago(health.last_tick_at, now)}</span>
+      </span>
+      <span className="flex flex-wrap items-center gap-x-4 gap-y-1">
+        {items.map(([label, ok]) => (
+          <span key={label} className="inline-flex items-center gap-1.5">
+            <span className={`h-1.5 w-1.5 rounded-full ${ok ? "bg-[#34d399]" : "bg-[#c9a24a]"}`} />
+            {label}
+          </span>
+        ))}
+      </span>
+    </div>
+  );
+}
+
 export function AppShell({
   activeRole,
   onRoleChange,
@@ -230,6 +286,7 @@ export function AppShell({
       </header>
 
       <main className="flex-1 max-w-[1380px] w-full mx-auto px-4 sm:px-6 py-6 sm:py-8">
+        <StatusStrip health={health} />
         {children}
       </main>
 
