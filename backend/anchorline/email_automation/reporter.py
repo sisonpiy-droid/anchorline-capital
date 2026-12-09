@@ -19,6 +19,8 @@ from anchorline.audit.ledger import AuditLedger
 from anchorline.config.pilot_rules import PilotRules
 from anchorline.config.settings import Settings
 from anchorline.db.models import (
+    AgentDecisionRow,
+    AgentRunRow,
     EmailMessageRow,
     PilotConfigRow,
     PortfolioSnapshotRow,
@@ -133,6 +135,24 @@ class DailyPreMarketReporter:
         daily_costs = CostTracker.summarize_by_day(db)
         latest_cost_usd = float(daily_costs[0]["total_usd"]) if daily_costs else self.settings.daily_infra_fixed_cost_usd
 
+        # What the system actually reviewed, so a quiet day is explained with evidence.
+        reviewed = db.execute(
+            select(AgentRunRow.symbol, AgentDecisionRow.confidence)
+            .join(AgentDecisionRow, AgentDecisionRow.run_id == AgentRunRow.id)
+            .where(
+                AgentRunRow.started_at >= cutoff,
+                AgentDecisionRow.agent_name == "QuantitativeScoringAgent",
+            )
+            .order_by(desc(AgentDecisionRow.confidence))
+        ).all()
+        reviewed_line = ""
+        if reviewed:
+            top = ", ".join(f"{sym} ({float(conf):.0f})" for sym, conf in reviewed[:3])
+            reviewed_line = (
+                f"Reviewed {len(reviewed)} verified news candidates in the last 36h; "
+                f"closest to the bar (conviction): {top}."
+            )
+
         is_quiet_day = len(recent_buys) == 0 and len(recent_closes) == 0
         classification = "QUIET_DAY_REPORT" if is_quiet_day else "DAILY_REPORT"
         day_label = report_day.strftime("%a, %d %b %Y")
@@ -162,6 +182,8 @@ class DailyPreMarketReporter:
                     f"  Reason: No verified public news event cleared Anchorline's selectivity gate "
                     f"(conviction >= {rules.min_conviction_score}) and deterministic risk controls."
                 )
+            if reviewed_line:
+                text_lines.append(f"  {reviewed_line}")
             if recent_rejections:
                 text_lines.append("  Notable Rejected Candidates:")
                 for rc in recent_rejections[:5]:
@@ -267,6 +289,7 @@ class DailyPreMarketReporter:
                 if rules.trading_halted
                 else f"No verified public catalyst cleared our conviction threshold ({rules.min_conviction_score}) and committee risk controls."
             )
+            + (f"<br/><small>{reviewed_line}</small>" if reviewed_line else "")
             + "</div>"
             if is_quiet_day
             else ""
