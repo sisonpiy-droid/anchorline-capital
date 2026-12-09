@@ -48,6 +48,7 @@ jobs:
     steps:
       - name: Skip gracefully when DATABASE_URL secret is not yet provisioned
         id: check_secrets
+        working-directory: .
         run: |
           if [ -z "$DATABASE_URL" ]; then
             echo "ready=false" >> $GITHUB_OUTPUT

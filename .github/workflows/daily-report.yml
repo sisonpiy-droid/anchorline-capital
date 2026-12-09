@@ -33,6 +33,7 @@ jobs:
     steps:
       - name: Check secrets
         id: check
+        working-directory: .
         run: |
           if [ -z "$DATABASE_URL" ] || [ -z "$SYSTEM_EMAIL_ADDRESS" ]; then
             echo "ready=false" >> $GITHUB_OUTPUT
