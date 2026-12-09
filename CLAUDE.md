@@ -21,8 +21,15 @@ This file gives Claude Code (and human engineers) immediate, exact context on An
 - `backend/anchorline/execution/` — `alpaca_client.py` (Agent 10 idempotent Alpaca Paper REST client).
 - `backend/anchorline/audit/` — `ledger.py` (Agent 12 SHA-256 hash-chained ledger) & `costs.py` (LLM + daily infra cost tracker).
 - `backend/anchorline/api/` — `main.py` (FastAPI app).
-- `backend/anchorline/agents/`, `news/`, `learning/`, `email_automation/`, `scheduler/` — Milestones 2–4 modules.
-- `frontend/` — Next.js 15 institutional 3-audience dashboard (Milestone 5).
+- `backend/anchorline/agents/`, `news/`, `learning/`, `email_automation/`, `scheduler/` — Milestones 2–4 modules (all complete).
+- `frontend/` — Next.js 15 institutional 3-audience dashboard (Milestone 5, complete; `src/lib/server-data.ts` reads `ANCHORLINE_API_URL` or `DATABASE_URL` directly).
+- `deploy/github-workflows/` — `ci`, `autonomous-tick`, `daily-report` YAMLs; move to `.github/workflows/` once `gh auth refresh -s workflow` is done.
+
+## Status
+
+- **Milestones 1–5 complete** (see CHANGELOG.md): 44/44 pytest, 0 ruff errors, frontend `tsc` + `next build` clean, live at https://anchorline-capital.vercel.app (scope `ysl16`).
+- **Milestone 6 (live activation) in progress:** connect prod Postgres, Alpaca paper keys, Gmail App Password, LLM key (local `.env`, Vercel env, GitHub Secrets); `init-db`, `verify-alpaca`, paper-order dry-run, email round-trip; enable cron workflows; purge all `SIMULATION` rows from prod before Dec 14.
+- CLI: `.venv/Scripts/python.exe -m anchorline.cli [init-db|simulate|verify-alpaca|tick|poll-email|send-daily-report]`.
 
 ## Verification Commands
 

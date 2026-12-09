@@ -19,6 +19,7 @@ import sys
 from anchorline.config.settings import get_settings
 from anchorline.db.seed import seed_initial_state
 from anchorline.db.session import DatabaseManager
+from anchorline.domain.calendar import ny_now
 from anchorline.email_automation.processor import EmailConditionProcessor
 from anchorline.email_automation.reporter import DailyPreMarketReporter
 from anchorline.email_automation.transport import GmailSmtpImapTransport
@@ -81,6 +82,10 @@ async def _cmd_poll_email() -> int:
 
 async def _cmd_send_daily_report(force: bool) -> int:
     settings = get_settings()
+    today = ny_now().date()
+    if not force and not settings.pilot_start_date <= today <= settings.pilot_end_date:
+        print(json.dumps({"sent": False, "skipped": "outside pilot window"}))
+        return 0
     mgr = DatabaseManager(settings.database_url)
     mgr.create_all()
     with mgr.session() as db:

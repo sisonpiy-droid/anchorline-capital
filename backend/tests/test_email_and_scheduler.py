@@ -222,3 +222,19 @@ async def test_autonomous_runner_pre_market_tick_sends_report_and_processes_emai
     assert summary.config_changes_applied == 1
     assert summary.daily_report_sent is True
     assert len(transport.sent) == 2  # 1 change confirmation + 1 pre-market daily report!
+
+
+@pytest.mark.asyncio
+async def test_tick_outside_pilot_window_sends_no_report_and_does_not_trade(
+    db_manager: DatabaseManager,
+    test_settings: Settings,
+) -> None:
+    pre_open_utc = datetime(2026, 12, 10, 8, 50, tzinfo=NY_TZ).astimezone(UTC)
+    transport = InMemoryEmailTransport(inbox=[])
+    runner = AutonomousPilotRunner(
+        test_settings, db_manager, broker=SimulatedPaperBroker(), email_transport=transport
+    )
+    summary = await runner.run_tick(now_utc=pre_open_utc)
+    assert summary.daily_report_sent is False
+    assert summary.market_open is False
+    assert transport.sent == []

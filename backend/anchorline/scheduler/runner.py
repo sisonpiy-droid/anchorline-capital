@@ -161,9 +161,17 @@ class AutonomousPilotRunner:
                         summary.errors.append(f"email_poll: {type(exc).__name__}")
 
                 rules = self._active_rules(db)
+                # Outside Dec 14-18 only inbox polling runs: no reports, no trades (unless forced).
+                in_pilot = (
+                    self.settings.pilot_start_date
+                    <= ny_now(now).date()
+                    <= self.settings.pilot_end_date
+                )
 
                 # 3. Pre-market daily report (idempotent; runs once before US open each trading day)
-                should_report = force_daily_report or self._is_pre_market_report_window(now, rules)
+                should_report = force_daily_report or (
+                    in_pilot and self._is_pre_market_report_window(now, rules)
+                )
                 if should_report and (
                     self.settings.email_configured
                     or not isinstance(self.email_transport, GmailSmtpImapTransport)
@@ -177,11 +185,11 @@ class AutonomousPilotRunner:
                         summary.errors.append(f"daily_report: {type(exc).__name__}")
 
                 # 4. Determine true US market open state (check Alpaca clock if live-paper connected)
-                market_open = force_market_open or is_us_market_open(now)
+                market_open = force_market_open or (in_pilot and is_us_market_open(now))
                 if isinstance(self.broker, AlpacaPaperClient) and not force_market_open:
                     try:
                         clk = await self.broker.get_clock()
-                        market_open = bool(clk.get("is_open", market_open))
+                        market_open = in_pilot and bool(clk.get("is_open", market_open))
                     except Exception as exc:
                         summary.errors.append(f"alpaca_clock: {type(exc).__name__}")
                 summary.market_open = market_open
