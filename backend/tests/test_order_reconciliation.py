@@ -62,3 +62,47 @@ def test_pending_buy_becomes_position_when_filled(db_manager):
         assert pos.entry_trading_date == date(2026, 12, 14)
         order = db.execute(select(OrderRow)).scalars().one()
         assert order.status == "FILLED" and order.position_id == pos.id
+
+
+def test_pending_sell_closes_position_when_filled(db_manager):
+    now = datetime(2026, 12, 16, 15, 0, tzinfo=UTC)
+    with db_manager.session() as db:
+        src = db.execute(select(NewsSourceRow)).scalars().first()
+        ev = NewsEventRow(
+            source_id=src.id, dedup_hash="h2", canonical_url="https://e.com/b", url_verified=True,
+            headline="h", published_at=now, primary_ticker="MRVL", verification_status="VERIFIED",
+        )
+        db.add(ev)
+        db.flush()
+        th = TradeThesisRow(
+            news_event_id=ev.id, symbol="MRVL", sector="Technology", event_category="OTHER",
+            composite_conviction=Decimal("70"), suggested_entry_cents=15649, stop_loss_cents=15275,
+            take_profit_cents=16211, max_exit_trading_date=date(2026, 12, 16),
+            written_rationale="r", status="EXECUTED",
+        )
+        db.add(th)
+        db.flush()
+        pos = PositionRow(
+            symbol="MRVL", sector="Technology", status="OPEN", entry_thesis_id=th.id,
+            primary_source_id=src.id, event_category="OTHER", qty=Decimal(32),
+            avg_entry_price_cents=15649, current_price_cents=15649, peak_price_cents=15649,
+            stop_loss_cents=15275, take_profit_cents=16211, unrealized_pnl_cents=0,
+            realized_pnl_cents=0, entry_trading_date=date(2026, 12, 14),
+            max_exit_trading_date=date(2026, 12, 16), opened_at=now, trading_days_held=3,
+            data_source="ALPACA_PAPER",
+        )
+        db.add(pos)
+        db.flush()
+        pos.exit_reason = "MAX_HOLD"
+        db.add(OrderRow(
+            idempotency_key="sell-x", alpaca_order_id="a2", thesis_id=th.id, position_id=pos.id,
+            symbol="MRVL", side="SELL", qty=Decimal(32), requested_notional_cents=500000,
+            status="PENDING_NEW", filled_qty=Decimal(0), execution_env="ALPACA_PAPER", submitted_at=now,
+        ))
+        db.flush()
+        broker = PendingThenFilledBroker()
+        broker.status = "filled"
+        eng = ExecutionLifecycleEngine(Settings())
+        assert asyncio.run(eng.reconcile_pending_orders(db, broker=broker, now_utc=now)) == 1
+        assert pos.status == "CLOSED" and pos.avg_exit_price_cents == 15649
+        assert pos.realized_pnl_cents == 0
