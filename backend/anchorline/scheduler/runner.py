@@ -32,6 +32,7 @@ from anchorline.email_automation.transport import (
 )
 from anchorline.execution.alpaca_client import AlpacaPaperClient
 from anchorline.execution.lifecycle import ExecutionLifecycleEngine, PaperBrokerProtocol
+from anchorline.learning.engine import PerformanceLearningEngine
 
 
 @dataclass
@@ -206,6 +207,8 @@ class AutonomousPilotRunner:
 
                 if self.broker is not None:
                     await self.lifecycle.sync_position_marks(db, broker=self.broker)
+                    # Sells confirmed by reconcile close positions outside the exit cycle; learn from them.
+                    PerformanceLearningEngine.process_closed_positions(db)
 
                 # 5. Trading session execution: exits FIRST (free cash + honor 3d cap), then new entries
                 if market_open and self.broker is not None:
