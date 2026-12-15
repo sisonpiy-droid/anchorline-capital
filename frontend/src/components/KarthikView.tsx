@@ -507,7 +507,7 @@ export function KarthikView({ data }: { data: KarthikDashboardData }) {
                       </div>
                     </div>
                     <span className="font-mono-num text-[11px] text-[#737b89] shrink-0">
-                      {new Date(rc.created_at).toLocaleString("en-US", {
+                      {new Date(rc.created_at).toLocaleString("en-US", { timeZone: "America/New_York",
                         month: "short",
                         day: "numeric",
                         hour: "2-digit",
@@ -556,7 +556,7 @@ export function KarthikView({ data }: { data: KarthikDashboardData }) {
                         <td className="py-2.5 px-3">${c.llm_usd.toFixed(4)}</td>
                         <td className="py-2.5 px-3">${c.infra_usd.toFixed(4)}</td>
                         <td className="py-2.5 px-3 text-[#737b89]">
-                          {(c.tokens_in + c.tokens_out).toLocaleString()}
+                          {(c.tokens_in + c.tokens_out).toLocaleString("en-US")}
                         </td>
                         <td className="py-2.5 px-4 text-right font-semibold">
                           ${c.total_usd.toFixed(4)}
@@ -589,7 +589,7 @@ export function KarthikView({ data }: { data: KarthikDashboardData }) {
                           {em.direction} · {em.classification}
                         </span>
                         <span className="font-mono-num text-[10px] text-[#737b89]">
-                          {new Date(em.processed_at).toLocaleString("en-US", {
+                          {new Date(em.processed_at).toLocaleString("en-US", { timeZone: "America/New_York",
                             month: "short",
                             day: "numeric",
                             hour: "2-digit",
@@ -628,7 +628,7 @@ export function KarthikView({ data }: { data: KarthikDashboardData }) {
                       <span className="font-sans text-[#374151]">{a.summary}</span>
                     </div>
                     <span className="text-[11px] text-[#737b89] shrink-0">
-                      {new Date(a.created_at).toLocaleTimeString("en-US", {
+                      {new Date(a.created_at).toLocaleTimeString("en-US", { timeZone: "America/New_York",
                         hour: "2-digit",
                         minute: "2-digit",
                       })}

@@ -70,7 +70,7 @@ export function EquityCurveChart({
       <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
         <div className="flex items-center gap-4 font-mono-num">
           <span className="text-[#737b89]">
-            {new Date(activePt.timestamp).toLocaleString("en-US", {
+            {new Date(activePt.timestamp).toLocaleString("en-US", { timeZone: "America/New_York",
               month: "short",
               day: "numeric",
               hour: "2-digit",
@@ -168,7 +168,7 @@ export function EquityCurveChart({
           fill="#737b89"
           fontFamily="JetBrains Mono, monospace"
         >
-          {new Date(series[0].timestamp).toLocaleDateString("en-US", {
+          {new Date(series[0].timestamp).toLocaleDateString("en-US", { timeZone: "America/New_York",
             month: "short",
             day: "numeric",
           })}
@@ -181,7 +181,7 @@ export function EquityCurveChart({
           fill="#737b89"
           fontFamily="JetBrains Mono, monospace"
         >
-          {new Date(series[series.length - 1].timestamp).toLocaleDateString("en-US", {
+          {new Date(series[series.length - 1].timestamp).toLocaleDateString("en-US", { timeZone: "America/New_York",
             month: "short",
             day: "numeric",
           })}
