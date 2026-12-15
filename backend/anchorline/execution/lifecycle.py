@@ -40,8 +40,11 @@ from anchorline.domain.schemas import (
 from anchorline.learning.engine import PerformanceLearningEngine
 from anchorline.risk.manager import RiskManager
 
+TERMINAL_ORDER_STATUSES = ("FILLED", "CANCELED", "REJECTED", "EXPIRED")
+
 
 class PaperBrokerProtocol(Protocol):
+    async def get_order_by_client_id(self, client_order_id: str) -> dict[str, Any] | None: ...
     async def verify_paper_account(self) -> dict[str, Any]: ...
     async def get_positions(self) -> list[dict[str, Any]]: ...
     async def list_orders(self, status: str = "all", limit: int = 100) -> list[dict[str, Any]]: ...
@@ -114,7 +117,7 @@ class ExecutionLifecycleEngine:
         pending_orders = list(
             db.execute(
                 select(OrderRow).where(
-                    OrderRow.status.in_(["PENDING", "NEW", "ACCEPTED", "PARTIALLY_FILLED"])
+                    OrderRow.status.not_in(TERMINAL_ORDER_STATUSES)
                 )
             ).scalars()
         )
@@ -221,13 +224,15 @@ class ExecutionLifecycleEngine:
             time_in_force="day",
         )
         alpaca_status = str(broker_resp.get("status", "accepted")).upper()
-        filled_qty = Decimal(str(broker_resp.get("filled_qty") or verdict.approved_qty))
+        filled_qty = Decimal(str(broker_resp.get("filled_qty") or 0))
         fill_price_cents = (
             usd_to_cents(broker_resp["filled_avg_price"])
             if broker_resp.get("filled_avg_price")
             else market.last_price_cents
         )
-        is_filled = alpaca_status in {"FILLED", "ACCEPTED", "NEW"} and filled_qty > 0
+        # A market order is usually still pending_new here; reconcile_pending_orders() opens
+        # the position once Alpaca reports the real fill.
+        is_filled = alpaca_status == "FILLED" and filled_qty > 0
 
         thesis = db.execute(
             select(TradeThesisRow).where(TradeThesisRow.id == proposal.thesis_id)
@@ -300,7 +305,8 @@ class ExecutionLifecycleEngine:
             entity_type="POSITION" if position else "ORDER",
             entity_id=position.id if position else order_row.idempotency_key,
             summary=(
-                f"Executed BUY {filled_qty} {proposal.symbol} @ ${fill_price_cents / 100:.2f} "
+                f"{'Executed' if is_filled else 'Submitted'} BUY {filled_qty if is_filled else verdict.approved_qty} "
+                f"{proposal.symbol} @ ${fill_price_cents / 100:.2f} "
                 f"(max exit {max_exit}, source={data_source})"
             ),
             payload={
@@ -313,6 +319,131 @@ class ExecutionLifecycleEngine:
         )
         db.flush()
         return position
+
+    def _apply_sell_fill(
+        self, db: Session, pos: PositionRow, order: OrderRow, broker_resp: dict[str, Any], now: datetime
+    ) -> None:
+        exit_price_cents = usd_to_cents(broker_resp["filled_avg_price"])
+        realized_pnl = order_notional_cents(pos.qty, exit_price_cents - pos.avg_entry_price_cents)
+        ret_bps = bps_between(pos.avg_entry_price_cents, exit_price_cents)
+        pos.status = "CLOSED"
+        pos.current_price_cents = exit_price_cents
+        pos.avg_exit_price_cents = exit_price_cents
+        pos.unrealized_pnl_cents = 0
+        pos.realized_pnl_cents = realized_pnl
+        pos.realized_return_bps = ret_bps
+        pos.closed_at = now
+        pos.trading_days_held = trading_days_held_inclusive(pos.entry_trading_date, ny_now(now).date())
+        order.status = "FILLED"
+        order.filled_qty = pos.qty
+        order.filled_avg_price_cents = exit_price_cents
+        order.filled_at = now
+        order.raw_alpaca_payload_json = broker_resp
+        AuditLedger.record(
+            db,
+            event_type="POSITION_CLOSED",
+            actor="EXECUTION_AGENT",
+            entity_type="POSITION",
+            entity_id=pos.id,
+            summary=(
+                f"Closed {pos.qty} {pos.symbol} @ ${exit_price_cents / 100:.2f} "
+                f"({pos.exit_reason}, P&L ${realized_pnl / 100:+,.2f} / {ret_bps / 100:+.2f}%, "
+                f"held {pos.trading_days_held}d)"
+            ),
+            payload={
+                "symbol": pos.symbol,
+                "exit_reason": pos.exit_reason,
+                "realized_pnl_cents": realized_pnl,
+                "return_bps": ret_bps,
+                "trading_days_held": pos.trading_days_held,
+            },
+        )
+
+    async def reconcile_pending_orders(
+        self,
+        db: Session,
+        *,
+        broker: PaperBrokerProtocol,
+        now_utc: datetime | None = None,
+        data_source: str = "ALPACA_PAPER",
+    ) -> int:
+        """Sync every non-terminal order with the broker: open positions on filled BUYs,
+        close them on filled SELLs, and release theses whose orders died unfilled."""
+        now = now_utc or datetime.now(UTC)
+        pending = list(
+            db.execute(
+                select(OrderRow).where(
+                    OrderRow.status.not_in(TERMINAL_ORDER_STATUSES),
+                    OrderRow.execution_env == data_source,
+                )
+            ).scalars()
+        )
+        changed = 0
+        for o in pending:
+            resp = await broker.get_order_by_client_id(o.idempotency_key[:48])
+            if not resp:
+                continue
+            status = str(resp.get("status", "")).upper()
+            if status == o.status:
+                continue
+            changed += 1
+            o.status = status
+            o.raw_alpaca_payload_json = resp
+            if status in ("CANCELED", "REJECTED", "EXPIRED"):
+                thesis = db.get(TradeThesisRow, o.thesis_id)
+                if o.side == "BUY" and thesis is not None:
+                    thesis.status = "ORDER_UNFILLED"
+                AuditLedger.record(
+                    db, event_type="ORDER_NOT_FILLED", actor="EXECUTION_AGENT",
+                    entity_type="ORDER", entity_id=o.idempotency_key,
+                    summary=f"{o.side} {o.symbol} order ended {status} with no fill",
+                    payload={"symbol": o.symbol, "status": status},
+                )
+                continue
+            if status != "FILLED" or not resp.get("filled_avg_price"):
+                continue
+            fill_cents = usd_to_cents(resp["filled_avg_price"])
+            fqty = Decimal(str(resp.get("filled_qty") or o.qty))
+            filled_at = (
+                datetime.fromisoformat(resp["filled_at"].replace("Z", "+00:00"))
+                if resp.get("filled_at") else now
+            )
+            if o.side == "SELL":
+                pos = db.get(PositionRow, o.position_id)
+                if pos is not None and pos.status == "OPEN":
+                    self._apply_sell_fill(db, pos, o, resp, filled_at)
+                continue
+            thesis = db.get(TradeThesisRow, o.thesis_id)
+            news_ev = db.get(NewsEventRow, thesis.news_event_id) if thesis else None
+            if thesis is None or news_ev is None:
+                continue
+            pos = PositionRow(
+                id=str(uuid4()), symbol=o.symbol, sector=thesis.sector, status="OPEN",
+                entry_thesis_id=thesis.id, primary_source_id=news_ev.source_id,
+                event_category=thesis.event_category, qty=fqty,
+                avg_entry_price_cents=fill_cents, current_price_cents=fill_cents,
+                peak_price_cents=fill_cents, stop_loss_cents=thesis.stop_loss_cents,
+                take_profit_cents=thesis.take_profit_cents, unrealized_pnl_cents=0,
+                realized_pnl_cents=0, entry_trading_date=ny_now(filled_at).date(),
+                max_exit_trading_date=thesis.max_exit_trading_date, opened_at=filled_at,
+                trading_days_held=1, data_source=data_source,
+            )
+            db.add(pos)
+            db.flush()
+            o.position_id = pos.id
+            o.filled_qty = fqty
+            o.filled_avg_price_cents = fill_cents
+            o.filled_at = filled_at
+            AuditLedger.record(
+                db, event_type="ORDER_FILLED_BUY", actor="EXECUTION_AGENT",
+                entity_type="POSITION", entity_id=pos.id,
+                summary=(f"Filled BUY {fqty} {o.symbol} @ ${fill_cents / 100:.2f} "
+                         f"(max exit {pos.max_exit_trading_date}, source={data_source})"),
+                payload={"symbol": o.symbol, "qty": str(fqty), "fill_price_cents": fill_cents,
+                         "alpaca_order_id": o.alpaca_order_id, "thesis_id": thesis.id},
+            )
+        db.flush()
+        return changed
 
     async def monitor_and_execute_exits(
         self,
@@ -376,8 +507,18 @@ class ExecutionLifecycleEngine:
 
         portfolio_state = await self.build_portfolio_state(db, broker=broker, now_utc=now)
 
+        pending_sell_pos = {
+            r[0]
+            for r in db.execute(
+                select(OrderRow.position_id).where(
+                    OrderRow.side == "SELL", OrderRow.status.not_in(TERMINAL_ORDER_STATUSES)
+                )
+            ).all()
+        }
         for decision in mandatory_exits:
             pos = rows_by_id[decision.position_id]
+            if pos.id in pending_sell_pos:
+                continue
             snap = snapshots_by_symbol.get(pos.symbol.upper())
             if snap is None:
                 continue
@@ -434,66 +575,30 @@ class ExecutionLifecycleEngine:
                 order_type="market",
                 time_in_force="day",
             )
-            exit_price_cents = (
-                usd_to_cents(broker_resp["filled_avg_price"])
-                if broker_resp.get("filled_avg_price")
-                else snap.last_price_cents
+            status = str(broker_resp.get("status", "")).upper()
+            filled = status == "FILLED" and broker_resp.get("filled_avg_price")
+            sell_order = OrderRow(
+                idempotency_key=idem_key,
+                alpaca_order_id=str(broker_resp.get("id") or f"sim-sell-{uuid4().hex[:10]}"),
+                thesis_id=pos.entry_thesis_id,
+                position_id=pos.id,
+                symbol=pos.symbol,
+                side="SELL",
+                order_type="market",
+                time_in_force="day",
+                qty=pos.qty,
+                requested_notional_cents=order_notional_cents(pos.qty, snap.last_price_cents),
+                status=status or "PENDING_NEW",
+                filled_qty=Decimal(0),
+                execution_env=data_source,
+                submitted_at=now,
+                raw_alpaca_payload_json=broker_resp,
             )
-            realized_pnl = order_notional_cents(
-                pos.qty, exit_price_cents - pos.avg_entry_price_cents
-            )
-            ret_bps = bps_between(pos.avg_entry_price_cents, exit_price_cents)
-
-            pos.status = "CLOSED"
-            pos.current_price_cents = exit_price_cents
-            pos.avg_exit_price_cents = exit_price_cents
-            pos.unrealized_pnl_cents = 0
-            pos.realized_pnl_cents = realized_pnl
-            pos.realized_return_bps = ret_bps
-            pos.closed_at = now
+            db.add(sell_order)
             pos.exit_reason = decision.reason.value
-            pos.trading_days_held = trading_days_held_inclusive(pos.entry_trading_date, today_et)
-
-            db.add(
-                OrderRow(
-                    idempotency_key=idem_key,
-                    alpaca_order_id=str(broker_resp.get("id") or f"sim-sell-{uuid4().hex[:10]}"),
-                    thesis_id=pos.entry_thesis_id,
-                    position_id=pos.id,
-                    symbol=pos.symbol,
-                    side="SELL",
-                    order_type="market",
-                    time_in_force="day",
-                    qty=pos.qty,
-                    requested_notional_cents=order_notional_cents(pos.qty, exit_price_cents),
-                    status="FILLED",
-                    filled_qty=pos.qty,
-                    filled_avg_price_cents=exit_price_cents,
-                    execution_env=data_source,
-                    submitted_at=now,
-                    filled_at=now,
-                    raw_alpaca_payload_json=broker_resp,
-                )
-            )
-            AuditLedger.record(
-                db,
-                event_type="POSITION_CLOSED",
-                actor="EXECUTION_AGENT",
-                entity_type="POSITION",
-                entity_id=pos.id,
-                summary=(
-                    f"Closed {pos.qty} {pos.symbol} @ ${exit_price_cents / 100:.2f} "
-                    f"({decision.reason.value}, P&L ${realized_pnl / 100:+,.2f} / {ret_bps / 100:+.2f}%, "
-                    f"held {pos.trading_days_held}d)"
-                ),
-                payload={
-                    "symbol": pos.symbol,
-                    "exit_reason": decision.reason.value,
-                    "realized_pnl_cents": realized_pnl,
-                    "return_bps": ret_bps,
-                    "trading_days_held": pos.trading_days_held,
-                },
-            )
+            if not filled:
+                continue  # closed by reconcile_pending_orders() once Alpaca reports the fill
+            self._apply_sell_fill(db, pos, sell_order, broker_resp, now)
             summary.exits_completed += 1
             summary.closed_position_ids.append(pos.id)
 

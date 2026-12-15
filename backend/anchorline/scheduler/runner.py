@@ -194,6 +194,16 @@ class AutonomousPilotRunner:
                         summary.errors.append(f"alpaca_clock: {type(exc).__name__}")
                 summary.market_open = market_open
 
+                if self.broker is not None:
+                    await self.lifecycle.reconcile_pending_orders(
+                        db,
+                        broker=self.broker,
+                        now_utc=now,
+                        data_source=(
+                            "ALPACA_PAPER" if isinstance(self.broker, AlpacaPaperClient) else "SIMULATION"
+                        ),
+                    )
+
                 # 5. Trading session execution: exits FIRST (free cash + honor 3d cap), then new entries
                 if market_open and self.broker is not None:
                     data_source = (
