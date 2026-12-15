@@ -22,6 +22,7 @@ KARTHIK = "squad_1@pg27.mesaschool.co"
 PHRASINGS = [
     ("Stop all trading until further notice", {"trading_halted": True}),
     ("Resume trading from tomorrow", {"trading_halted": False}),
+    ("Pause all new buys today, we will resume tomorrow.", {"trading_halted": True}),
     ("Avoid Tesla and Apple from now on", {"add_blocked_tickers": ["AAPL", "TSLA"]}),
     ("Hold positions for max 2 days", {"max_holding_trading_days": 2}),
     ("Reduce position size to 5% of the portfolio", {"max_position_pct": 5.0}),
@@ -100,7 +101,7 @@ async def test_unactionable_karthik_email_gets_a_reply_and_no_change(db_manager,
 
 @pytest.mark.asyncio
 async def test_pause_today_only_schedules_automatic_resume(db_manager, test_settings):
-    transport = InMemoryEmailTransport(inbox=[_mail("<p>", f"Karthik <{KARTHIK}>", "Pause all new buys for today only")])
+    transport = InMemoryEmailTransport(inbox=[_mail("<p>", f"Karthik <{KARTHIK}>", "Pause all new buys today, we will resume tomorrow.")])
     proc = EmailConditionProcessor(test_settings, transport)
     with db_manager.session() as db:
         await proc.poll_and_process(db, now_utc=NOW)

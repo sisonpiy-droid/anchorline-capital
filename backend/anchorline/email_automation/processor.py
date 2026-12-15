@@ -167,12 +167,14 @@ def deterministic_parse_karthik_email(
     if m_all_in and (m_all_in.group(1) is None or float(m_all_in.group(1)) > 20):
         changes["max_position_pct"] = float(m_all_in.group(1)) if m_all_in.group(1) else 100.0
 
-    # 2. Trading halt / resume
-    if re.search(r"\b(?:resume|restart|unpause|lift\s+(?:the\s+)?halt)\b.{0,25}\b(?:trading|buys|buying)?\b", lower):
+    # 2. Trading halt / resume (when both appear, e.g. "pause today, we will resume tomorrow", the first wins)
+    resume_m = re.search(r"\b(?:resume|restart|unpause|lift\s+(?:the\s+)?halt)\b.{0,25}\b(?:trading|buys|buying)?\b", lower)
+    pause_m = re.search(r"\b(?:pause|halt|stop|freeze|suspend)\b.{0,30}\b(?:trading|new\s+buys|buying|all\s+trades|entries)\b", lower)
+    if resume_m and not (pause_m and pause_m.start() < resume_m.start()):
         changes["trading_halted"] = False
         changes["halt_reason"] = ""
         changes["liquidate_all"] = False
-    elif re.search(r"\b(?:pause|halt|stop|freeze|suspend)\b.{0,30}\b(?:trading|new\s+buys|buying|all\s+trades|entries)\b", lower):
+    elif pause_m:
         changes["trading_halted"] = True
         changes["halt_reason"] = f"Karthik email directive: {subject[:140]}"
 
@@ -519,7 +521,7 @@ class EmailConditionProcessor:
                     activate_now
                     and proposed_changes.get("trading_halted") is True
                     and not proposed_changes.get("liquidate_all")
-                    and re.search(r"\b(?:today\s+only|just\s+(?:for\s+)?today|for\s+(?:the\s+rest\s+of\s+)?today|for\s+the\s+day)\b", f"{msg.subject} {msg.body_text}".lower())
+                    and re.search(r"\b(?:today\s+only|just\s+(?:for\s+)?today|for\s+(?:the\s+rest\s+of\s+)?today|for\s+the\s+day|until\s+tomorrow|resume\s+(?:trading\s+)?(?:tomorrow|next\s+(?:trading\s+)?day))\b", f"{msg.subject} {msg.body_text}".lower())
                 ):
                     # "Pause for today only": schedule an automatic resume at the next session's open
                     resume_at = datetime.combine(
