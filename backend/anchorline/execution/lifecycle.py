@@ -445,6 +445,25 @@ class ExecutionLifecycleEngine:
         db.flush()
         return changed
 
+    async def sync_position_marks(self, db: Session, *, broker: PaperBrokerProtocol) -> int:
+        """Mark OPEN positions to the broker's own price so after-hours views match Alpaca."""
+        open_rows = list(db.execute(select(PositionRow).where(PositionRow.status == "OPEN")).scalars())
+        if not open_rows:
+            return 0
+        by_sym = {str(p["symbol"]).upper(): p for p in await broker.get_positions()}
+        n = 0
+        for pos in open_rows:
+            bp = by_sym.get(pos.symbol.upper())
+            if not bp or not bp.get("current_price"):
+                continue
+            px = usd_to_cents(bp["current_price"])
+            pos.current_price_cents = px
+            pos.peak_price_cents = max(pos.peak_price_cents, px)
+            pos.unrealized_pnl_cents = order_notional_cents(pos.qty, px - pos.avg_entry_price_cents)
+            n += 1
+        db.flush()
+        return n
+
     async def monitor_and_execute_exits(
         self,
         db: Session,

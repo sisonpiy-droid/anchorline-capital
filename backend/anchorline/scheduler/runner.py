@@ -204,6 +204,9 @@ class AutonomousPilotRunner:
                         ),
                     )
 
+                if self.broker is not None:
+                    await self.lifecycle.sync_position_marks(db, broker=self.broker)
+
                 # 5. Trading session execution: exits FIRST (free cash + honor 3d cap), then new entries
                 if market_open and self.broker is not None:
                     data_source = (
