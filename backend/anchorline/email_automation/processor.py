@@ -17,6 +17,7 @@ from anchorline.config.pilot_rules import PilotRules, apply_rule_changes
 from anchorline.config.settings import Settings
 from anchorline.db.models import EmailMessageRow, PilotConfigRow
 from anchorline.domain.calendar import NY_TZ, add_trading_days, ny_now
+from anchorline.email_automation.email_html import callout, section, shell, table
 from anchorline.email_automation.transport import (
     EmailTransportProtocol,
     IncomingEmail,
@@ -627,7 +628,23 @@ class EmailConditionProcessor:
                 to_email=self.settings.karthik_email_address,
                 subject=subject,
                 text_body=text_body,
-                html_body="<div style='font-family:Arial,sans-serif;white-space:pre-wrap'>" + _html.escape(text_body) + "</div>",
+                html_body=shell(
+                    title="Email received",
+                    subtitle=f"Re: {msg.subject[:90]}",
+                    body_html=callout(
+                        "No rule change made",
+                        "I read your email but found no instruction I could safely turn into a pilot rule, "
+                        f"so conditions are unchanged (rules v{rules_row.version}).",
+                        "amber",
+                    )
+                    + section(
+                        "To change a condition, reply with the rule and value",
+                        "<ul style='margin:0;padding-left:18px;font-size:13px;line-height:1.8'>"
+                        "<li>Cap any single stock at 6%</li><li>Keep at least 15% in cash</li>"
+                        "<li>Do not buy Energy stocks or TSLA</li><li>Pause new buys / Resume trading</li>"
+                        "<li>Close all positions</li></ul>",
+                    ),
+                ),
                 in_reply_to=msg.message_id,
             )
         )
@@ -682,35 +699,29 @@ class EmailConditionProcessor:
         lines.append("All changes are recorded in the SHA-256 tamper-evident audit ledger.")
 
         text_body = "\n".join(lines)
-        html_rows = "".join(
-            f"<tr><td style='padding:6px 10px;border:1px solid #d4d4d8'><code>{k}</code></td>"
-            f"<td style='padding:6px 10px;border:1px solid #d4d4d8'>{_html.escape(str(diff['before']))}</td>"
-            f"<td style='padding:6px 10px;border:1px solid #d4d4d8'><strong>{_html.escape(str(diff['after']))}</strong></td></tr>"
-            for k, diff in applied.items()
-        )
-        rej_html = "".join(
-            f"<li><code>{_html.escape(str(k))}</code>: {_html.escape(str(reason))}</li>" for k, reason in rejected.items()
-        )
-        html_body = (
-            "<div style='font-family:Inter,Arial,sans-serif;color:#111827;max-width:640px'>"
-            f"<h2 style='margin:0 0 8px'>Anchorline Capital — Condition Change {status_label}</h2>"
-            f"<p style='color:#4b5563;margin:0 0 14px'>Configuration <strong>v{prev_version} → v{new_version}</strong> · Effective <strong>{eff_et}</strong></p>"
-            + (
-                "<table style='border-collapse:collapse;width:100%;margin-bottom:14px'>"
-                "<thead><tr style='background:#f4f4f5'><th style='text-align:left;padding:6px 10px;border:1px solid #d4d4d8'>Rule</th>"
-                "<th style='text-align:left;padding:6px 10px;border:1px solid #d4d4d8'>Previous</th>"
-                "<th style='text-align:left;padding:6px 10px;border:1px solid #d4d4d8'>New Value</th></tr></thead>"
-                f"<tbody>{html_rows}</tbody></table>"
+        body_parts = [
+            callout(
+                "Change applied" if applied else "Request rejected by the safety guard",
+                f"Configuration <strong>v{prev_version} → v{new_version}</strong> · effective <strong>{_html.escape(eff_et)}</strong>"
                 if applied
-                else ""
+                else "No rule was changed. The paper-only, no-margin and risk limits cannot be overridden by email.",
+                "green" if applied else "red",
             )
-            + (
-                f"<div style='background:#fef2f2;border:1px solid #fecaca;padding:10px 14px;border-radius:6px'>"
-                f"<strong>Safety Guard Rejections:</strong><ul>{rej_html}</ul></div>"
-                if rejected
-                else ""
-            )
-            + "<p style='font-size:12px;color:#6b7280;margin-top:16px'>Paper Trading Only · Recorded in Anchorline Audit Ledger.</p></div>"
+        ]
+        if applied:
+            rows = [
+                [f"<code>{_html.escape(str(k))}</code>", _html.escape(str(d["before"])), f"<strong>{_html.escape(str(d['after']))}</strong>"]
+                for k, d in applied.items()
+            ]
+            body_parts.append(section("What changed", table(["Rule", "Before", "Now"], rows)))
+        if rejected:
+            rows = [[f"<code>{_html.escape(str(k))}</code>", _html.escape(str(r))] for k, r in rejected.items()]
+            body_parts.append(section("Not applied", table(["Request", "Why"], rows)))
+        html_body = shell(
+            title=f"Condition Update {status_label.split(' ')[0].title()}",
+            subtitle=f"Re: {inbound.subject[:90]}",
+            body_html="".join(body_parts),
+            footer_note="Every change is recorded in the audit ledger and shown on the dashboard.",
         )
 
         out_msg_id = self.transport.send_email(

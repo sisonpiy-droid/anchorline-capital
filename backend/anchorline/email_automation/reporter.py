@@ -31,6 +31,19 @@ from anchorline.db.models import (
 )
 from anchorline.domain.calendar import ist_now, ny_now
 from anchorline.domain.money import cents_to_usd_str, usd_to_cents
+from anchorline.email_automation.email_html import (
+    INK,
+    MUTED,
+    _e,
+    callout,
+    chip,
+    kpi_row,
+    pnl_color,
+    position_card,
+    section,
+    shell,
+    table,
+)
 from anchorline.email_automation.transport import EmailTransportProtocol, OutboundEmail
 
 
@@ -241,71 +254,99 @@ class DailyPreMarketReporter:
         )
         text_body = "\n".join(text_lines)
 
-        # Clean institutional HTML version
-        buys_html = ""
+        # Branded HTML version (tables + inline CSS so it renders in Gmail/Outlook)
+        h = []
+        h.append(
+            kpi_row(
+                [
+                    ("Equity", cents_to_usd_str(equity_cents),
+                     f"<span style=\"color:{pnl_color(total_ret_pct)}\">{total_ret_pct:+.2f}% since start</span>"),
+                    ("Cash", cents_to_usd_str(cash_cents), f"min reserve {rules.min_cash_reserve_pct}%"),
+                    ("Completed trades", f"{completed_total} / {rules.target_completed_trades}",
+                     f"{len(open_positions)} open now"),
+                    ("Run cost today", f"${latest_cost_usd:.4f}", "AI + infrastructure"),
+                ]
+            )
+        )
+        if rules.trading_halted:
+            h.append(callout("Trading is paused", _e(rules.halt_reason or "Paused by Karthik's instruction."), "red"))
+        if is_quiet_day:
+            why = (
+                f"Trading is paused ({_e(rules.halt_reason or 'Karthik directive')})."
+                if rules.trading_halted
+                else "No verified public news event cleared our conviction bar "
+                f"({rules.min_conviction_score}) and the risk controls. A trade without a good reason is worse than no trade."
+            )
+            if reviewed_line:
+                why += f"<br/><span style=\"color:{MUTED}\">{_e(reviewed_line)}</span>"
+            h.append(callout("Quiet day — nothing was bought or sold", why, "amber"))
         if recent_buys:
-            items_html = []
-            for p in recent_buys:
-                th = theses_by_id.get(p.entry_thesis_id)
-                link = (th.supporting_links_json[0]["url"] if th and th.supporting_links_json else "")
-                rationale = th.written_rationale[:280] if th else ""
-                link_tag = f"<a href='{link}' style='color:#0f766e'>Verified News Source</a>" if link else ""
-                items_html.append(
-                    f"<li style='margin-bottom:10px'><strong>BUY {p.qty} {p.symbol}</strong> @ {cents_to_usd_str(p.avg_entry_price_cents)} "
-                    f"<span style='color:#6b7280'>({p.event_category}, exit by {p.max_exit_trading_date.isoformat()})</span><br/>"
-                    f"<span style='font-size:13px;color:#374151'>{rationale}</span><br/>{link_tag}</li>"
+            cards = []
+            for p_ in recent_buys:
+                th = theses_by_id.get(p_.entry_thesis_id)
+                link = th.supporting_links_json[0]["url"] if th and th.supporting_links_json else ""
+                cards.append(
+                    position_card(
+                        symbol=p_.symbol, headline="", category=p_.event_category, qty=str(p_.qty).rstrip("0").rstrip("."),
+                        price=cents_to_usd_str(p_.avg_entry_price_cents), exit_by=p_.max_exit_trading_date.isoformat(),
+                        why=(th.written_rationale[:300] if th else "News-driven entry"), link=link,
+                    )
                 )
-            buys_html = f"<h3>New Positions Opened</h3><ul>{''.join(items_html)}</ul>"
-
-        closes_html = ""
+            h.append(section("Bought", "".join(cards)))
         if recent_closes:
             rows = []
-            for p in recent_closes:
-                ret_pct = (p.realized_return_bps or 0) / 100.0
-                color = "#047857" if p.realized_pnl_cents >= 0 else "#b91c1c"
-                rows.append(
-                    f"<tr><td style='padding:6px;border:1px solid #e5e7eb'><strong>{p.symbol}</strong></td>"
-                    f"<td style='padding:6px;border:1px solid #e5e7eb'>{cents_to_usd_str(p.avg_entry_price_cents)}</td>"
-                    f"<td style='padding:6px;border:1px solid #e5e7eb'>{cents_to_usd_str(p.avg_exit_price_cents or p.current_price_cents)}</td>"
-                    f"<td style='padding:6px;border:1px solid #e5e7eb;color:{color}'><strong>{cents_to_usd_str(p.realized_pnl_cents)} ({ret_pct:+.2f}%)</strong></td>"
-                    f"<td style='padding:6px;border:1px solid #e5e7eb'>{p.exit_reason} ({p.trading_days_held}d)</td></tr>"
-                )
-            closes_html = (
-                "<h3>Completed Trades & Outcomes</h3>"
-                "<table style='border-collapse:collapse;width:100%;font-size:13px'>"
-                "<tr style='background:#f9fafb'><th style='padding:6px;border:1px solid #e5e7eb;text-align:left'>Ticker</th>"
-                "<th style='padding:6px;border:1px solid #e5e7eb;text-align:left'>Entry</th>"
-                "<th style='padding:6px;border:1px solid #e5e7eb;text-align:left'>Exit</th>"
-                "<th style='padding:6px;border:1px solid #e5e7eb;text-align:left'>Realized P&L</th>"
-                "<th style='padding:6px;border:1px solid #e5e7eb;text-align:left'>Exit Reason</th></tr>"
-                f"{''.join(rows)}</table>"
+            for p_ in recent_closes:
+                ret = (p_.realized_return_bps or 0) / 100.0
+                col = pnl_color(p_.realized_pnl_cents)
+                rows.append([
+                    f"<strong>{_e(p_.symbol)}</strong>",
+                    _e(cents_to_usd_str(p_.avg_entry_price_cents)),
+                    _e(cents_to_usd_str(p_.avg_exit_price_cents or p_.current_price_cents)),
+                    f"<strong style=\"color:{col}\">{_e(cents_to_usd_str(p_.realized_pnl_cents))} ({ret:+.2f}%)</strong>",
+                    chip(str(p_.exit_reason).replace("_", " ").title()) + f" <span style=\"color:{MUTED};font-size:11px\">{p_.trading_days_held}d</span>",
+                ])
+            h.append(section("Sold — what happened to earlier trades", table(["Stock", "Entry", "Exit", "P&L", "Why sold"], rows)))
+        if open_positions:
+            rows = []
+            for p_ in open_positions:
+                col = pnl_color(p_.unrealized_pnl_cents)
+                rows.append([
+                    f"<strong>{_e(p_.symbol)}</strong>",
+                    _e(str(p_.qty).rstrip("0").rstrip(".")),
+                    _e(cents_to_usd_str(p_.avg_entry_price_cents)),
+                    _e(cents_to_usd_str(p_.current_price_cents)),
+                    f"<strong style=\"color:{col}\">{_e(cents_to_usd_str(p_.unrealized_pnl_cents))}</strong>",
+                    _e(p_.max_exit_trading_date.strftime("%a %d %b")),
+                ])
+            h.append(section("Open positions", table(["Stock", "Shares", "Entry", "Now", "Unrealised", "Exit by"], rows)))
+        if recent_learning:
+            items = "".join(
+                f"<li style=\"margin:4px 0\">{_e(ev.reason)} "
+                f"<span style=\"color:{MUTED}\">(trust {_e(str(ev.prev_credibility))} → {_e(str(ev.new_credibility))})</span></li>"
+                for ev in recent_learning[:4]
             )
-
-        quiet_html = (
-            "<div style='background:#fffbeb;border:1px solid #fde68a;padding:12px 16px;border-radius:6px;margin:12px 0'>"
-            "<strong>Quiet Day — No Trades Placed:</strong> "
-            + (
-                f"Trading halt active ({rules.halt_reason})."
-                if rules.trading_halted
-                else f"No verified public catalyst cleared our conviction threshold ({rules.min_conviction_score}) and committee risk controls."
+            h.append(section("What the system learned", f"<ul style=\"margin:0;padding-left:18px;font-size:13px;color:{INK}\">{items}</ul>"))
+        sectors = ", ".join(rules.blocked_sectors) or "none"
+        h.append(
+            section(
+                "Active rules",
+                "".join(
+                    chip(t_) + " "
+                    for t_ in (
+                        f"Max {rules.max_position_pct}% per stock",
+                        f"Min {rules.min_cash_reserve_pct}% cash",
+                        f"Exit within {rules.max_holding_trading_days} trading days",
+                        f"Blocked sectors: {sectors}",
+                        f"Rules v{rules.version}",
+                    )
+                ),
             )
-            + (f"<br/><small>{reviewed_line}</small>" if reviewed_line else "")
-            + "</div>"
-            if is_quiet_day
-            else ""
         )
-
-        html_body = (
-            "<div style='font-family:Inter,Arial,sans-serif;color:#111827;max-width:680px'>"
-            f"<h2 style='margin:0 0 4px'>Anchorline Capital — Pre-Market Pilot Brief</h2>"
-            f"<p style='color:#6b7280;margin:0 0 14px'>{day_label} · {ist.strftime('%H:%M IST')} / {et.strftime('%H:%M EST')} · Paper Account Only · Rules v{rules.version}</p>"
-            "<table style='border-collapse:collapse;width:100%;margin-bottom:14px;background:#f8fafc'>"
-            f"<tr><td style='padding:10px;border:1px solid #e2e8f0'><small>Equity</small><br/><strong>{cents_to_usd_str(equity_cents)} ({total_ret_pct:+.2f}%)</strong></td>"
-            f"<td style='padding:10px;border:1px solid #e2e8f0'><small>Cash</small><br/><strong>{cents_to_usd_str(cash_cents)}</strong></td>"
-            f"<td style='padding:10px;border:1px solid #e2e8f0'><small>Completed Trades</small><br/><strong>{completed_total} / {rules.target_completed_trades}</strong></td>"
-            f"<td style='padding:10px;border:1px solid #e2e8f0'><small>Daily AI+Infra Cost</small><br/><strong>${latest_cost_usd:.4f}</strong></td></tr></table>"
-            f"{quiet_html}{buys_html}{closes_html}"
-            f"<p style='font-size:12px;color:#6b7280;margin-top:18px'>Reply directly from {self.settings.karthik_email_address} to modify pilot conditions.</p></div>"
+        html_body = shell(
+            title="Pre-Market Brief",
+            subtitle=f"{day_label} · {ist.strftime('%H:%M IST')} / {et.strftime('%H:%M ET')} · before the US open",
+            body_html="".join(h),
+            footer_note=f"To change the pilot's conditions, reply from {_e(self.settings.karthik_email_address)}.",
         )
 
         msg_id = self.transport.send_email(
