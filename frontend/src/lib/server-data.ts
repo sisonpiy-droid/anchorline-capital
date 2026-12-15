@@ -169,6 +169,13 @@ function marketClock(now: Date) {
   };
 }
 
+/** Keep at most `max` evenly spaced points (always including the first and the latest). */
+function downsample<T>(rows: T[], max: number): T[] {
+  if (rows.length <= max) return rows;
+  const step = (rows.length - 1) / (max - 1);
+  return Array.from({ length: max }, (_, i) => rows[Math.round(i * step)]);
+}
+
 export async function loadHealth(): Promise<HealthData> {
   const api = await fetchFromFastApi<HealthData>("/api/health");
   if (api && api.status === 200) return api.data;
@@ -374,7 +381,7 @@ export async function loadAnandDashboard(): Promise<AnandDashboardData> {
       const [portfolio, rules, snapsRes, closedRes] = await Promise.all([
         queryLatestPortfolioPg(pool),
         queryActiveRulesPg(pool),
-        pool.query(`SELECT captured_at, equity_cents, cash_cents FROM portfolio_snapshots ORDER BY captured_at ASC LIMIT 200`),
+        pool.query(`SELECT captured_at, equity_cents, cash_cents FROM portfolio_snapshots WHERE trading_date >= '2026-12-14' ORDER BY captured_at DESC LIMIT 4000`),
         pool.query(
           `SELECT symbol, realized_pnl_cents, realized_return_bps, event_category
            FROM positions WHERE status = 'CLOSED' ORDER BY realized_pnl_cents DESC`
@@ -426,11 +433,14 @@ export async function loadAnandDashboard(): Promise<AnandDashboardData> {
             return_pct: Number(r.realized_return_bps || 0) / 100,
             event_category: String(r.event_category),
           })),
-        performance_series: snapsRes.rows.map((s) => ({
-          timestamp: new Date(s.captured_at).toISOString(),
-          equity_usd: centsToUsd(s.equity_cents),
-          cash_usd: centsToUsd(s.cash_cents),
-        })),
+        performance_series: downsample(
+          [...snapsRes.rows].reverse().map((s) => ({
+            timestamp: new Date(s.captured_at).toISOString(),
+            equity_usd: centsToUsd(s.equity_cents),
+            cash_usd: centsToUsd(s.cash_cents),
+          })),
+          500,
+        ),
         plain_english_brief: portfolio.has_live_snapshot
           ? `Portfolio stands at $${equityUsd.toLocaleString("en-US", { minimumFractionDigits: 2 })} (${(portfolio.total_return_bps / 100).toFixed(2)}%) across ${portfolio.completed_trades_count} completed trades with $${cashUsd.toLocaleString("en-US", { minimumFractionDigits: 2 })} held safely in cash.`
           : "Anchorline Capital's autonomous US paper-trading pilot is initialized and enforcing all committee safeguards (10% single-stock cap, positive cash reserve, 3-day exit discipline).",

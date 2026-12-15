@@ -346,11 +346,18 @@ def create_app(settings: Settings | None = None, db_manager: DatabaseManager | N
         with mgr.session() as db:
             rules = _active_rules(db)
             metrics = _latest_portfolio_metrics(db, init_cents)
+            # Newest pilot-period snapshots (oldest first), thinned to <= 500 evenly spaced points.
             snapshots = list(
                 db.execute(
-                    select(PortfolioSnapshotRow).order_by(PortfolioSnapshotRow.captured_at.asc()).limit(200)
+                    select(PortfolioSnapshotRow)
+                    .where(PortfolioSnapshotRow.trading_date >= s.pilot_start_date)
+                    .order_by(PortfolioSnapshotRow.captured_at.desc())
+                    .limit(4000)
                 ).scalars()
-            )
+            )[::-1]
+            if len(snapshots) > 500:
+                step = (len(snapshots) - 1) / 499
+                snapshots = [snapshots[round(i * step)] for i in range(500)]
             closed = list(
                 db.execute(
                     select(PositionRow)
