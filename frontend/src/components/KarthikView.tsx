@@ -298,9 +298,32 @@ export function KarthikView({ data }: { data: KarthikDashboardData }) {
                           <span className="text-[#737b89]">/100</span>
                         </td>
                         <td className="py-3 px-4 align-top max-w-md">
-                          <p className="text-xs text-[#374151] line-clamp-2 leading-relaxed">
-                            {t.written_rationale || "Click row to inspect full trade thesis."}
-                          </p>
+                          {(() => {
+                            const r = t.written_rationale || "";
+                            const head = r.match(/Catalyst:\s*(.+?)\s*\(Source:\s*([^,)]+)/);
+                            const bull = r.match(/Bull thesis:\s*(.+?)(?:\s*Fundamental impact:|$)/);
+                            if (!head) {
+                              return (
+                                <p className="text-xs text-[#374151] line-clamp-2 leading-relaxed">
+                                  {r || "Click row to inspect full trade thesis."}
+                                </p>
+                              );
+                            }
+                            return (
+                              <>
+                                <p className="text-[13px] font-semibold text-[#111315] leading-snug line-clamp-2">
+                                  {head[1]}
+                                </p>
+                                <p className="mt-0.5 text-[11px] text-[#737b89]">via {head[2]}</p>
+                                {bull && (
+                                  <p className="mt-1 text-xs text-[#374151] line-clamp-2 leading-relaxed">
+                                    <span className="font-semibold text-[#16243b]">Why: </span>
+                                    {bull[1]}
+                                  </p>
+                                )}
+                              </>
+                            );
+                          })()}
                           <div className="mt-1.5 flex items-center gap-3">
                             <span className="text-[11px] font-medium text-[#16243b] underline decoration-[#cfc9bc]">
                               Inspect full dossier →

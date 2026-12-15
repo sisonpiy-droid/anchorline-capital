@@ -124,6 +124,36 @@ export function FamilyView({
         </div>
       </div>
 
+      {/* Where the family's money is right now */}
+      {(() => {
+        const total = data.summary.cash_share_usd + data.summary.equities_share_usd;
+        const eq = total > 0 ? (data.summary.equities_share_usd / total) * 100 : 0;
+        return (
+          <div className="card-institutional p-5">
+            <div className="flex items-baseline justify-between text-xs">
+              <span className="font-semibold uppercase tracking-wider text-[#16243b]">
+                Where your family&apos;s money is right now
+              </span>
+              <span className="font-mono-num text-[#737b89]">{usd(total)} total</span>
+            </div>
+            <div className="mt-3 flex h-3 overflow-hidden rounded-full bg-[#ebe8e0]">
+              <div className="bg-[#16243b]" style={{ width: `${eq}%` }} />
+              <div className="bg-[#34d399]" style={{ width: `${100 - eq}%` }} />
+            </div>
+            <div className="mt-2 flex justify-between text-[11px] text-[#4b5563]">
+              <span className="inline-flex items-center gap-1.5">
+                <span className="h-2 w-2 rounded-full bg-[#16243b]" />
+                Invested in stocks · {eq.toFixed(1)}%
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <span className="h-2 w-2 rounded-full bg-[#34d399]" />
+                Safe in cash · {(100 - eq).toFixed(1)}%
+              </span>
+            </div>
+          </div>
+        );
+      })()}
+
       {/* Plain-English Performance Note */}
       <div className="card-institutional p-5 bg-[#faf9f6]">
         <div className="text-xs font-semibold uppercase tracking-wider text-[#16243b]">
