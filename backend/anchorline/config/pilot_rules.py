@@ -59,6 +59,7 @@ class PilotRules(BaseModel):
     target_completed_trades: int = Field(default=20)
 
     # Portfolio & trading controls
+    liquidate_all: bool = Field(default=False)  # Karthik: "close all positions" (with trading_halted)
     trading_halted: bool = Field(default=False)
     halt_reason: str = Field(default="")
     long_only: bool = Field(default=True)
@@ -234,7 +235,7 @@ def apply_rule_changes(
                 applied[field_name] = {"before": prev_val, "after": normalized_list}
             continue
 
-        if field_name in {"trading_halted", "close_all_at_pilot_end", "long_only"}:
+        if field_name in {"trading_halted", "close_all_at_pilot_end", "long_only", "liquidate_all"}:
             if not isinstance(raw_val, bool):
                 rejected[field_name] = f"Expected boolean for '{field_name}'."
                 continue

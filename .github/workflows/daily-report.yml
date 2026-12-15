@@ -3,7 +3,7 @@ name: Pre-Market Daily Email Report (Safety Net)
 on:
   schedule:
     # 13:35 UTC = 08:35 EST = 19:05 IST (Mon-Fri, ~55 mins before US market open)
-    - cron: "35 13 * * 1-5"
+    - cron: "50 13 * * 1-5"
   workflow_dispatch:
     inputs:
       force:

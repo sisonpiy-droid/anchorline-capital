@@ -19,7 +19,7 @@ import sys
 from anchorline.config.settings import get_settings
 from anchorline.db.seed import seed_initial_state
 from anchorline.db.session import DatabaseManager
-from anchorline.domain.calendar import ny_now
+from anchorline.domain.calendar import is_us_trading_day, ny_now
 from anchorline.email_automation.processor import EmailConditionProcessor
 from anchorline.email_automation.reporter import DailyPreMarketReporter
 from anchorline.email_automation.transport import GmailSmtpImapTransport
@@ -85,6 +85,11 @@ async def _cmd_send_daily_report(force: bool) -> int:
     today = ny_now().date()
     if not force and not settings.pilot_start_date <= today <= settings.pilot_end_date:
         print(json.dumps({"sent": False, "skipped": "outside pilot window"}))
+        return 0
+    et = ny_now()
+    # Safety net only: the report is a pre-market brief (08:45 ET = 19:15 IST), never an early-morning one.
+    if not force and (not is_us_trading_day(et.date()) or (et.hour, et.minute) < (8, 45)):
+        print(json.dumps({"sent": False, "skipped": "before report time or non-trading day"}))
         return 0
     mgr = DatabaseManager(settings.database_url)
     mgr.create_all()

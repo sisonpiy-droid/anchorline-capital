@@ -619,6 +619,18 @@ class RiskManager:
 
         exits: list[MandatoryExitDecision] = []
         for pos in open_positions:
+            if rules.liquidate_all:
+                exits.append(
+                    MandatoryExitDecision(
+                        position_id=pos.position_id,
+                        symbol=pos.symbol,
+                        qty=pos.qty,
+                        reason=ExitReason.POLICY_LIQUIDATION,
+                        detail="Karthik instructed the system to close all positions.",
+                        urgency="IMMEDIATE",
+                    )
+                )
+                continue
             # Dynamically recompute max exit date in case Karthik tightened max_holding_trading_days!
             effective_max_exit = compute_max_exit_date(
                 pos.entry_trading_date,

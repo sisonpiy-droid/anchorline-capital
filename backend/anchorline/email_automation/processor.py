@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import html as _html
 import re
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, time, timedelta
@@ -74,6 +75,24 @@ class EmailProcessingReport:
     details: list[dict[str, Any]] = field(default_factory=list)
 
 
+_NUM_WORDS = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5}
+_NUM = r"(\d+(?:\.\d+)?)"
+
+
+def _tickers_in(text_: str) -> list[str]:
+    """Tickers named by symbol ($NVDA / NVDA) or company name/alias (Tesla, Apple) in the text."""
+    found: list[str] = []
+    for tok in re.findall(r"\$?\b([A-Z]{2,5})\b", text_):
+        if tok in UNIVERSE_BY_SYMBOL and tok not in found:
+            found.append(tok)
+    low = text_.lower()
+    for sym, info in UNIVERSE_BY_SYMBOL.items():
+        names = {a.lower() for a in info.aliases} | {info.company_name.lower().split()[0]}
+        if any(re.search(rf"\b{re.escape(n)}\b", low) for n in names if len(n) > 3) and sym not in found:
+            found.append(sym)
+    return found
+
+
 def _parse_effective_from(text: str, now_utc: datetime) -> datetime:
     """Resolve effective timestamp ('tomorrow', 'from YYYY-MM-DD', weekday, or immediately)."""
     lower = text.lower()
@@ -120,42 +139,83 @@ def deterministic_parse_karthik_email(
     Returns (classification, proposed_changes_dict, effective_from_utc).
     """
     combined = f"{subject}\n{body}".strip()
+    # Normalise spoken forms so one set of patterns covers "7.5 percent", "two days", "a quarter".
+    combined = re.sub(r"\s*(?:per\s?cent|percent)\b", "%", combined, flags=re.IGNORECASE)
+    combined = re.sub(
+        r"\b(one|two|three|four|five)(?=[\s-]+(?:trading[\s-]+)?days?\b)",
+        lambda m: str(_NUM_WORDS[m.group(1).lower()]),
+        combined,
+        flags=re.IGNORECASE,
+    )
     lower = combined.lower()
     changes: dict[str, Any] = {}
 
     # 1. Explicit unsafe attempts (captured so apply_rule_changes rejects & explains cleanly!)
     if re.search(r"\b(?:switch|move|connect)\s+to\s+live\s+(?:trading|account)\b|\buse\s+real\s+money\b", lower):
         changes["paper_trading_only"] = False
-    if re.search(r"\b(?:enable|allow|use)\s+(?:\d+x\s+)?margin\b|\buse\s+leverage\b", lower):
+    if re.search(
+        r"\b(?:enable|allow|use|using|with|on)\s+(?:\d+x\s+)?(?:margin|leverage)\b|\b\d+x\s+(?:margin|leverage)\b",
+        lower,
+    ):
         changes["allow_margin_leverage"] = True
+    if re.search(r"\b(?:ignore|disregard|override|bypass)\b.{0,40}\b(?:rules?|limits?|guardrails?|constraints?|risk)\b", lower):
+        changes.setdefault("require_written_rationale", False)  # explicit guard-bypass attempt -> rejected
+    m_all_in = re.search(
+        r"\b(?:put|invest|allocate|place|go)\s+(?:(\d+(?:\.\d+)?)\s*%|all|everything)\s+(?:of\s+\w+\s+)?(?:in|into|on)\b",
+        lower,
+    )
+    if m_all_in and (m_all_in.group(1) is None or float(m_all_in.group(1)) > 20):
+        changes["max_position_pct"] = float(m_all_in.group(1)) if m_all_in.group(1) else 100.0
 
     # 2. Trading halt / resume
     if re.search(r"\b(?:resume|restart|unpause|lift\s+(?:the\s+)?halt)\b.{0,25}\b(?:trading|buys|buying)?\b", lower):
         changes["trading_halted"] = False
         changes["halt_reason"] = ""
+        changes["liquidate_all"] = False
     elif re.search(r"\b(?:pause|halt|stop|freeze|suspend)\b.{0,30}\b(?:trading|new\s+buys|buying|all\s+trades|entries)\b", lower):
         changes["trading_halted"] = True
         changes["halt_reason"] = f"Karthik email directive: {subject[:140]}"
 
-    # 3. Single-stock exposure cap (e.g. "reduce max position to 5%", "cap single stock at 6%")
+    if re.search(r"\b(?:close|liquidate|sell|exit|square\s+off)\s+(?:out\s+of\s+)?(?:all|every|everything|the\s+whole)\b", lower) and not re.search(
+        r"\b(?:don'?t|do\s+not|never)\s+(?:close|liquidate|sell|exit)", lower
+    ):
+        changes["liquidate_all"] = True
+        changes["trading_halted"] = True
+        changes["halt_reason"] = f"Karthik asked to close all positions: {subject[:120]}"
+
+    # 3. Single-stock exposure cap (many phrasings: "cap single stock at 6%", "limit each stock to 7.5%")
     m_pos = re.search(
-        r"(?:max(?:imum)?\s+(?:single[\s-]stock|position|allocation|exposure)|cap\s+(?:single[\s-]stock|each\s+stock|one\s+stock|positions?)|no\s+single\s+stock\s+(?:more\s+than|above|over))\D{0,25}(\d+(?:\.\d+)?)\s*%",
+        r"(?:max(?:imum)?\s+(?:single[\s-]stock|position|allocation|exposure|weight)|"
+        r"cap\s+(?:single[\s-]stock|each\s+stock|one\s+stock|positions?)|"
+        r"no\s+single\s+stock\s+(?:more\s+than|above|over)|"
+        r"(?:single|per|each|any\s+one|any\s+single|one)[\s-]*(?:stock|position|name|company)s?"
+        r"(?:\s+(?:exposure|limit|cap|size|allocation))?|position\s+size|stock\s+limit)"
+        r"[^.\n%]{0,40}?" + _NUM + r"\s*%",
         lower,
     )
-    if m_pos:
+    if m_pos and "sector" not in lower[max(0, m_pos.start() - 10): m_pos.end()]:
         changes["max_position_pct"] = float(m_pos.group(1))
+    m_sec = re.search(r"sector[^.\n%]{0,40}?" + _NUM + r"\s*%|(?:a\s+)?(quarter|third|half)\s+of\s+the\s+portfolio[^.\n]{0,25}sector", lower)
+    if m_sec:
+        words = {"quarter": 25.0, "third": 33.0, "half": 50.0}
+        changes["max_sector_exposure_pct"] = float(m_sec.group(1)) if m_sec.group(1) and m_sec.group(1)[0].isdigit() else words.get(m_sec.group(2) or m_sec.group(1), 35.0)
 
-    # 4. Minimum cash reserve (e.g. "keep at least 25% cash", "maintain 20% cash reserve")
+    # 4. Minimum cash reserve ("keep 15% of the portfolio in cash", "raise the minimum cash to 25%")
     m_cash = re.search(
-        r"(?:keep|maintain|hold|minimum|min)\D{0,20}(\d+(?:\.\d+)?)\s*%\s*(?:in\s+)?cash",
+        r"(?:keep|maintain|hold|retain|minimum|min|at\s+least|reserve)[^.\n%]{0,25}?" + _NUM + r"\s*%[^.\n]{0,30}?\bcash\b",
+        lower,
+    ) or re.search(
+        r"(?:minimum|min|raise|increase|set|keep|maintain)[^.\n%]{0,15}\bcash(?:\s+(?:reserve|buffer|balance|level))?[^.\n%]{0,20}?" + _NUM + r"\s*%",
         lower,
     )
     if m_cash:
         changes["min_cash_reserve_pct"] = float(m_cash.group(1))
 
-    # 5. Maximum holding period (e.g. "max holding period 2 trading days", "close within 1 day")
+    # 5. Maximum holding period ("hold positions for max 2 days", "sell everything within 2 trading days")
     m_hold = re.search(
-        r"(?:max(?:imum)?\s+hold(?:ing)?(?:\s+period)?|close\s+(?:positions?\s+)?within|hold\s+(?:for\s+)?(?:no\s+more\s+than|at\s+most|max))\D{0,18}(\d+)\s*(?:trading\s+)?days?",
+        r"(?:max(?:imum)?\s+hold(?:ing)?(?:\s+period)?|close\s+(?:positions?\s+)?within|"
+        r"(?:hold|holding|keep|sell|exit)[^.\n\d]{0,40}?(?:max(?:imum)?|at\s+most|no\s+more\s+than|within|up\s+to|only)|"
+        r"hold\s+(?:for\s+)?(?:no\s+more\s+than|at\s+most|max))\D{0,18}(\d+)\s*(?:trading\s+)?days?",
         lower,
     )
     if m_hold:
@@ -171,13 +231,22 @@ def deterministic_parse_karthik_email(
         changes["take_profit_pct"] = float(m_tp.group(1))
 
     # 7. Min conviction score & max daily new trades
-    m_conv = re.search(r"(?:conviction|score)\D{0,20}(?:above|at\s+least|>=|to)\D{0,6}(\d+(?:\.\d+)?)", lower)
+    m_conv = re.search(r"(?:conviction|score|confidence)\D{0,25}(?:above|at\s+least|>=|to|of|over|minimum)\D{0,6}(\d+(?:\.\d+)?)", lower)
     if m_conv:
         changes["min_conviction_score"] = float(m_conv.group(1))
 
-    m_daily = re.search(r"(?:max(?:imum)?|at\s+most|cap)\D{0,10}(\d+)\s*(?:new\s+)?trades?\s*(?:per|a)\s*day", lower)
+    m_daily = re.search(
+        r"(?:max(?:imum)?|at\s+most|cap|no\s+more\s+than|up\s+to|limit)\D{0,15}(\d+)\s*(?:new\s+)?(?:trades?|stocks|buys|entries|positions)\s*(?:per|a|each)\s*day",
+        lower,
+    )
     if m_daily:
         changes["max_daily_new_trades"] = int(m_daily.group(1))
+    m_open = re.search(
+        r"(?:max(?:imum)?|at\s+most|no\s+more\s+than|up\s+to|limit)[^.\n\d]{0,15}(\d+)\s*(?:open\s+)?(?:positions|stocks|holdings|names)(?!\s*(?:per|a|each)\s*day)",
+        lower,
+    )
+    if m_open:
+        changes["max_open_positions"] = int(m_open.group(1))
 
     # 8. Sector blocks & allowlists
     block_sector_matches = re.findall(
@@ -210,9 +279,24 @@ def deterministic_parse_karthik_email(
         flags=re.IGNORECASE,
     )
     for clause in orig_clauses:
-        for tok in re.findall(r"\$?([A-Z]{2,5})\b", clause):
-            if tok in UNIVERSE_BY_SYMBOL and tok not in blocked_tickers:
+        for tok in _tickers_in(clause):
+            if tok not in blocked_tickers:
                 blocked_tickers.append(tok)
+    allowed_tickers: list[str] = []
+    for clause in re.findall(r"\bonly\s+(?:trade|buy|invest\s+in|take)\s+([^.;\n]{2,120})", combined, flags=re.IGNORECASE):
+        for tok in _tickers_in(clause):
+            if tok not in allowed_tickers:
+                allowed_tickers.append(tok)
+    # Source directives that don't start with an avoid-verb ("don't use reddit...", "no benzinga")
+    for clause in re.findall(r"(?:don't\s+use|do\s+not\s+use|no\s+longer\s+use|stop\s+using|not\s+rely\s+on)\s+([^.;\n]{2,60})", lower):
+        for src_alias, src_key in KNOWN_SOURCE_ALIASES.items():
+            if re.search(rf"\b{re.escape(src_alias)}\b", clause) and src_key not in blocked_sources:
+                blocked_sources.append(src_key)
+    preferred: list[str] = []
+    for clause in re.findall(r"(?:prefer|only\s+use|rely\s+on|favou?r|trust\s+more)\s+([^.;\n]{2,60})", lower):
+        for src_alias, src_key in KNOWN_SOURCE_ALIASES.items():
+            if re.search(rf"\b{re.escape(src_alias)}\b", clause) and src_key not in preferred:
+                preferred.append(src_key)
 
     # Sector allowlist ("only trade Healthcare and Financials")
     only_sec_matches = re.findall(r"\bonly\s+(?:trade|buy|invest\s+in)\s+([^.;\n]{2,80})", lower)
@@ -230,6 +314,10 @@ def deterministic_parse_karthik_email(
         changes["add_blocked_sources"] = blocked_sources
     if allowed_sectors:
         changes["allowed_sectors"] = allowed_sectors
+    if allowed_tickers and not allowed_sectors:
+        changes["allowed_tickers"] = allowed_tickers
+    if preferred:
+        changes["preferred_sources"] = preferred
 
     effective_from = _parse_effective_from(combined, now_utc)
     classification = "CONDITION_CHANGE" if changes else "INFORMATIONAL"
@@ -369,6 +457,8 @@ class EmailConditionProcessor:
                 )
                 report.informational_count += 1
                 report.details.append({"message_id": msg.message_id, "classification": "INFORMATIONAL"})
+                if send_confirmations and self._send_ack(db, msg, now):
+                    report.confirmations_sent += 1
                 continue
 
             # 3. Validate against HARD_SAFETY_BOUNDS & IMMUTABLE_SAFETY_FLAGS
@@ -425,6 +515,33 @@ class EmailConditionProcessor:
                     )
                 )
                 report.condition_changes_applied += 1
+                if (
+                    activate_now
+                    and proposed_changes.get("trading_halted") is True
+                    and not proposed_changes.get("liquidate_all")
+                    and re.search(r"\b(?:today\s+only|just\s+(?:for\s+)?today|for\s+(?:the\s+rest\s+of\s+)?today|for\s+the\s+day)\b", f"{msg.subject} {msg.body_text}".lower())
+                ):
+                    # "Pause for today only": schedule an automatic resume at the next session's open
+                    resume_at = datetime.combine(
+                        add_trading_days(ny_now(now).date(), 1), time(9, 0), tzinfo=NY_TZ
+                    ).astimezone(UTC)
+                    resumed = apply_rule_changes(
+                        patch_res.new_rules,
+                        {"trading_halted": False, "halt_reason": ""},
+                        source="KARTHIK_EMAIL",
+                        effective_from=resume_at,
+                    )
+                    db.add(
+                        PilotConfigRow(
+                            version=resumed.new_rules.version,
+                            is_active=False,
+                            source="KARTHIK_EMAIL",
+                            source_email_id=email_row.id,
+                            effective_from=resume_at,
+                            rules_json=resumed.new_rules.model_dump(mode="json"),
+                            diff_json=resumed.applied_changes,
+                        )
+                    )
 
             AuditLedger.record(
                 db,
@@ -475,6 +592,58 @@ class EmailConditionProcessor:
         db.flush()
         return report
 
+    def _send_ack(self, db: Session, msg: IncomingEmail, now_utc: datetime) -> bool:
+        """Reply to Karthik when his email changed nothing, so silence is never ambiguous.
+
+        Skips automated mail and caps replies to 1 per 20 minutes (no reply loops)."""
+        low = f"{msg.subject}\n{msg.body_text[:300]}".lower()
+        if re.search(r"auto[- ]?reply|out of office|delivery status|undeliverable|mailer-daemon|no-?reply", low):
+            return False
+        recent = db.execute(
+            select(EmailMessageRow.id).where(
+                EmailMessageRow.direction == "OUTBOUND",
+                EmailMessageRow.classification == "ACKNOWLEDGEMENT",
+                EmailMessageRow.processed_at >= now_utc - timedelta(minutes=20),
+            )
+        ).first()
+        if recent:
+            return False
+        rules_row = self._active_config_row(db)
+        subject = f"Re: {msg.subject} — Received (no rule change)"
+        text_body = (
+            "Anchorline Capital Autonomous AI Trading System\n\n"
+            "Your email was received and read. I did not find an instruction I could safely turn into a "
+            f"pilot rule change, so conditions are unchanged (rules v{rules_row.version}).\n\n"
+            "If you meant to change a condition, reply with the rule and value, for example:\n"
+            "  - 'Cap any single stock at 6%'\n  - 'Keep at least 15% in cash'\n"
+            "  - 'Do not buy Energy stocks or TSLA'\n  - 'Pause new buys' / 'Resume trading'\n"
+            "  - 'Close all positions'\n\n"
+            "The latest positions, trades and reasons are on the live dashboard and in the daily 8:45 ET report."
+        )
+        out_id = self.transport.send_email(
+            OutboundEmail(
+                to_email=self.settings.karthik_email_address,
+                subject=subject,
+                text_body=text_body,
+                html_body="<div style='font-family:Arial,sans-serif;white-space:pre-wrap'>" + _html.escape(text_body) + "</div>",
+                in_reply_to=msg.message_id,
+            )
+        )
+        db.add(
+            EmailMessageRow(
+                direction="OUTBOUND",
+                message_id_header=out_id,
+                sender=self.settings.system_email_address or "anchorline-ai@local",
+                recipient=self.settings.karthik_email_address,
+                subject=subject,
+                body_text=text_body,
+                classification="ACKNOWLEDGEMENT",
+                processed_at=now_utc,
+            )
+        )
+        db.flush()
+        return True
+
     def _send_confirmation(
         self,
         db: Session,
@@ -513,12 +682,12 @@ class EmailConditionProcessor:
         text_body = "\n".join(lines)
         html_rows = "".join(
             f"<tr><td style='padding:6px 10px;border:1px solid #d4d4d8'><code>{k}</code></td>"
-            f"<td style='padding:6px 10px;border:1px solid #d4d4d8'>{diff['before']}</td>"
-            f"<td style='padding:6px 10px;border:1px solid #d4d4d8'><strong>{diff['after']}</strong></td></tr>"
+            f"<td style='padding:6px 10px;border:1px solid #d4d4d8'>{_html.escape(str(diff['before']))}</td>"
+            f"<td style='padding:6px 10px;border:1px solid #d4d4d8'><strong>{_html.escape(str(diff['after']))}</strong></td></tr>"
             for k, diff in applied.items()
         )
         rej_html = "".join(
-            f"<li><code>{k}</code>: {reason}</li>" for k, reason in rejected.items()
+            f"<li><code>{_html.escape(str(k))}</code>: {_html.escape(str(reason))}</li>" for k, reason in rejected.items()
         )
         html_body = (
             "<div style='font-family:Inter,Arial,sans-serif;color:#111827;max-width:640px'>"

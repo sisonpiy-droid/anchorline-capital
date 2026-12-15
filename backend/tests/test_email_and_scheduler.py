@@ -135,7 +135,7 @@ async def test_email_processor_authenticates_sender_validates_safety_and_confirm
         assert rep.unauthorized_count == 1
         assert rep.informational_count == 1
         assert rep.condition_changes_applied == 1  # Only valid email applied
-        assert rep.confirmations_sent == 2  # Confirmation sent for applied AND safety-rejected!
+        assert rep.confirmations_sent == 3  # applied + safety-rejected + acknowledgement of the informational mail
 
         # Verify active PilotConfig is now v2 with exact Karthik changes & paper-only still True!
         active_row = db.execute(
