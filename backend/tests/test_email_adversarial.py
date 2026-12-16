@@ -127,3 +127,19 @@ def test_liquidate_all_forces_exit_of_every_position() -> None:
     rules = PilotRules(liquidate_all=True, trading_halted=True)
     out = rm.evaluate_mandatory_exits([pos], rules, now_utc=datetime(2026, 12, 15, 15, 0, tzinfo=UTC))
     assert [e.reason for e in out] == [ExitReason.POLICY_LIQUIDATION]
+
+
+@pytest.mark.parametrize(
+    "text,conv,daily",
+    [
+        ("Be more aggressive.", 54.0, 15),
+        ("Please trade more, we need 20 trades.", 54.0, 15),
+        ("Be more conservative", 72.0, 4),
+        ("Set conviction to at least 50 and max 12 new trades per day", 50.0, 12),
+    ],
+)
+def test_appetite_phrases(text, conv, daily):
+    from anchorline.email_automation.processor import deterministic_parse_karthik_email
+
+    _, ch, _ = deterministic_parse_karthik_email("Update", text, now_utc=datetime.now(UTC))
+    assert ch["min_conviction_score"] == conv and ch["max_daily_new_trades"] == daily

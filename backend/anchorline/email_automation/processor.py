@@ -238,6 +238,15 @@ def deterministic_parse_karthik_email(
     if m_conv:
         changes["min_conviction_score"] = float(m_conv.group(1))
 
+    # Vague appetite instructions map to fixed, bounded presets (explicit numbers below still win).
+    if "min_conviction_score" not in changes:
+        if re.search(r"more\s+aggressive|trade\s+more|more\s+(?:trades|trading|activity)|increase\s+(?:trading\s+)?activity|be\s+bolder|loosen", lower):
+            changes["min_conviction_score"] = 54.0
+            changes.setdefault("max_daily_new_trades", 15)
+        elif re.search(r"more\s+(?:conservative|cautious|selective)|trade\s+less|fewer\s+trades|be\s+careful|tighten", lower):
+            changes["min_conviction_score"] = 72.0
+            changes.setdefault("max_daily_new_trades", 4)
+
     m_daily = re.search(
         r"(?:max(?:imum)?|at\s+most|cap|no\s+more\s+than|up\s+to|limit)\D{0,15}(\d+)\s*(?:new\s+)?(?:trades?|stocks|buys|entries|positions)\s*(?:per|a|each)\s*day",
         lower,
