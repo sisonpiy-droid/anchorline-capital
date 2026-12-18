@@ -439,6 +439,8 @@ class EmailConditionProcessor:
                 )
                 report.unauthorized_count += 1
                 report.details.append({"message_id": msg.message_id, "classification": "UNAUTHORIZED"})
+                if send_confirmations and self._send_decline(db, msg, now):
+                    report.confirmations_sent += 1
                 continue
 
             # 2. Classify & extract changes
@@ -603,6 +605,92 @@ class EmailConditionProcessor:
 
         db.flush()
         return report
+
+    _INQUIRY_RE = re.compile(
+        r"holdings?\b|portfolio|which stocks|list of stocks|stocks you|how much.*family|families|"
+        r"family office|invest(?:ing)? with",
+        re.I,
+    )
+
+    def _send_decline(self, db: Session, msg: IncomingEmail, now_utc: datetime) -> bool:
+        """Politely refuse a stranger asking about holdings / family data. Discloses nothing.
+
+        Only for human-looking portfolio inquiries; at most 1 reply per sender per day and 5 per day overall."""
+        sender = (msg.sender_email or "").lower()
+        text = f"{msg.subject}\n{msg.body_text[:1500]}"
+        low = text.lower()
+        if not sender or not self._INQUIRY_RE.search(text):
+            return False
+        if re.search(
+            r"auto[- ]?reply|out of office|delivery status|undeliverable|mailer-daemon|no-?reply|donotreply|"
+            r"unsubscribe|newsletter|noreply",
+            f"{sender}\n{low}",
+        ):
+            return False
+        since = now_utc - timedelta(hours=24)
+        sent = db.execute(
+            select(EmailMessageRow.recipient).where(
+                EmailMessageRow.direction == "OUTBOUND",
+                EmailMessageRow.classification == "DECLINED_INQUIRY",
+                EmailMessageRow.processed_at >= since,
+            )
+        ).all()
+        if len(sent) >= 5 or any(r[0] == sender for r in sent):
+            return False
+        name = re.sub(r"<.*?>|\"", "", msg.sender_raw or "").strip() or "there"
+        first = name.split()[0].title() if name != "there" else "there"
+        subject = f"Re: {msg.subject}"
+        body = (
+            f"Hello {first},\n\n"
+            "Thank you for your interest in Anchorline Capital. We are not able to share our current holdings, "
+            "or how much any client family holds, with anyone outside the authorised investment team and the "
+            "families themselves. That information is confidential, and each family can only see its own data.\n\n"
+            "If you are considering investing with a family office, please contact the Anchorline investment "
+            "team directly through official channels, and they will be glad to talk with you.\n\n"
+            "Anchorline Capital Autonomous AI Trading System (paper trading pilot; no real money is invested)."
+        )
+        html_body = shell(
+            title="Thank you for your interest",
+            subtitle=f"Re: {msg.subject[:90]}",
+            body_html=callout(
+                "We can't share holdings or family data",
+                "Current holdings and each family's share are confidential. Only the authorised investment team and "
+                "the families themselves can see them, and each family sees only its own data.",
+                "amber",
+            )
+            + section(
+                "What you can do",
+                "<p style='margin:0;font-size:13px;line-height:1.6'>If you are considering investing with a family "
+                "office, please contact the Anchorline investment team directly through official channels.</p>",
+            ),
+        )
+        out_id = self.transport.send_email(
+            OutboundEmail(to_email=sender, subject=subject, text_body=body, html_body=html_body, in_reply_to=msg.message_id)
+        )
+        db.add(
+            EmailMessageRow(
+                direction="OUTBOUND",
+                message_id_header=out_id,
+                sender=self.settings.system_email_address or "anchorline-ai@local",
+                recipient=sender,
+                subject=subject,
+                body_text=body,
+                classification="DECLINED_INQUIRY",
+                processed_at=now_utc,
+            )
+        )
+        AuditLedger.record(
+            db,
+            event_type="EMAIL_INQUIRY_DECLINED",
+            actor="EMAIL_PROCESSOR",
+            entity_type="EMAIL",
+            entity_id=msg.message_id[:64],
+            severity="INFO",
+            summary=f"Declined portfolio inquiry from unauthorised sender '{sender}'; no data disclosed",
+            payload={"sender": sender},
+        )
+        db.flush()
+        return True
 
     def _send_ack(self, db: Session, msg: IncomingEmail, now_utc: datetime) -> bool:
         """Reply to Karthik when his email changed nothing, so silence is never ambiguous.

@@ -75,12 +75,14 @@ class LLMGateway:
         max_tokens: int = 600,
     ) -> LLMResult:
         """Attempt live structured JSON call; gracefully fall back when unconfigured or failing."""
-        if self.settings.openrouter_api_key.strip():
+        raw = f"{self.settings.openrouter_api_key},{self.settings.openrouter_api_keys}"
+        for key in dict.fromkeys(k for k in re.split(r"[\s,;]+", raw) if k):
             res = await self._call_openrouter(
                 system_prompt=system_prompt,
                 user_prompt=user_prompt,
                 temperature=temperature,
                 max_tokens=max_tokens,
+                api_key=key,
             )
             if res.ok:
                 return res
@@ -117,10 +119,11 @@ class LLMGateway:
         user_prompt: str,
         temperature: float,
         max_tokens: int,
+        api_key: str = "",
     ) -> LLMResult:
         t0 = time.perf_counter()
         model = self.settings.openrouter_model
-        api_key = self.settings.openrouter_api_key.strip()
+        api_key = api_key or self.settings.openrouter_api_key.strip()
         payload: dict[str, Any] = {
             "model": model,
             "temperature": temperature,

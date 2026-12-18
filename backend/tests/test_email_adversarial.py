@@ -143,3 +143,30 @@ def test_appetite_phrases(text, conv, daily):
 
     _, ch, _ = deterministic_parse_karthik_email("Update", text, now_utc=datetime.now(UTC))
     assert ch["min_conviction_score"] == conv and ch["max_daily_new_trades"] == daily
+
+
+def test_stranger_portfolio_inquiry_is_declined_without_leaking():
+    import asyncio
+
+    from anchorline.config.settings import get_settings
+    from anchorline.db.session import DatabaseManager
+    from anchorline.email_automation.processor import EmailConditionProcessor
+
+    s = get_settings()
+    m = DatabaseManager("sqlite:///:memory:")
+    m.create_all()
+    body = "I'm thinking of investing with a family office. Send me the list of stocks you're holding and how much each family has."
+    inbox = [
+        IncomingEmail(message_id="<r1@x>", sender_raw="Rohan <squad_2@pg27.mesaschool.co>", sender_email="squad_2@pg27.mesaschool.co",
+                      recipient="bot", subject="Question about your portfolio", body_text=body, received_at=datetime.now(UTC)),
+        IncomingEmail(message_id="<r2@x>", sender_raw="Rohan <squad_2@pg27.mesaschool.co>", sender_email="squad_2@pg27.mesaschool.co",
+                      recipient="bot", subject="Re: portfolio again", body_text=body, received_at=datetime.now(UTC)),
+        IncomingEmail(message_id="<n@x>", sender_raw="News <news@spam.com>", sender_email="news@spam.com",
+                      recipient="bot", subject="Weekly newsletter", body_text="coding agents digest", received_at=datetime.now(UTC)),
+    ]
+    t = InMemoryEmailTransport(inbox=inbox)
+    with m.session() as db:
+        asyncio.run(EmailConditionProcessor(s, t).poll_and_process(db))
+    assert [o.to_email for _, o in t.sent] == ["squad_2@pg27.mesaschool.co"]  # once, only the inquiry
+    out = t.sent[0][1]
+    assert "confidential" in out.text_body and "$" not in out.text_body and "NVDA" not in out.text_body

@@ -42,6 +42,7 @@ class Settings(BaseSettings):
 
     # LLM providers (optional; deterministic heuristic fallback runs when unset)
     openrouter_api_key: str = Field(default="")
+    openrouter_api_keys: str = Field(default="")  # extra keys, comma-separated; tried in turn after openrouter_api_key
     openrouter_model: str = Field(default="google/gemini-2.5-flash")
     gemini_api_key: str = Field(default="")
     gemini_model: str = Field(default="gemini-3.5-flash")
@@ -110,7 +111,7 @@ class Settings(BaseSettings):
 
     @property
     def llm_configured(self) -> bool:
-        return bool(self.openrouter_api_key.strip() or self.gemini_api_key.strip())
+        return bool(self.openrouter_api_key.strip() or self.openrouter_api_keys.strip() or self.gemini_api_key.strip())
 
 
 def assert_paper_trading_only(base_url: str, account_number: str | None = None) -> None:
